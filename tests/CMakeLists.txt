@@ -3,6 +3,9 @@ include(FetchContent)
 if(NOT TARGET Catch2::Catch2WithMain)
     find_package(Catch2 3 QUIET)
     if(NOT Catch2_FOUND)
+        # Ensure FetchContent Catch2 compiles with C++20 so std::string_view StringMaker symbols match.
+        set(CMAKE_CXX_STANDARD 20)
+        set(CMAKE_CXX_STANDARD_REQUIRED ON)
         FetchContent_Declare(
             Catch2
             GIT_REPOSITORY https://github.com/catchorg/Catch2.git
