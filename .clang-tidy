@@ -1,0 +1,14 @@
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-macro-parentheses,
+  clang-analyzer-*,
+  modernize-use-nodiscard,
+  google-explicit-constructor,
+  cppcoreguidelines-owning-memory,
+  cppcoreguidelines-avoid-non-const-global-variables,
+  performance-*,
+  -performance-enum-size
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*/(include/minimidi|tests|bench)/.*'

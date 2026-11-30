@@ -1,43 +1,77 @@
-cmake_minimum_required(VERSION 3.20)
-project(minimidi)
+cmake_minimum_required(VERSION 3.21)
 
-option(BUILD_EXAMPLES "Build examples" OFF)
+project(
+    minimidi
+    VERSION 0.10.0
+    DESCRIPTION "Standalone zero-dependency C++20 Standard MIDI File (SMF) wire library"
+    LANGUAGES CXX
+)
+
+option(MINIMIDI_BUILD_TESTS "Build minimidi unit and malformed-SMF test suite" OFF)
+option(MINIMIDI_BUILD_BENCHMARKS "Build minimidi throughput benchmarks" OFF)
+option(MINIMIDI_INSTALL "Install minimidi headers and CMake package config" ${PROJECT_IS_TOP_LEVEL})
+
+include(GNUInstallDirs)
 
 add_library(minimidi INTERFACE)
 add_library(minimidi::minimidi ALIAS minimidi)
 
-# TODO: upgrade to C++20 temporarily for concepts
-# concepts will be replaced by SFINAE in the future
 target_compile_features(minimidi INTERFACE cxx_std_20)
-target_include_directories(minimidi INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(
+    minimidi
+    INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
 
-if(BUILD_EXAMPLES)
-    add_executable(dumpmidi example/dumpmidi.cpp)
-    target_link_libraries(dumpmidi PRIVATE minimidi)
+if(MINIMIDI_INSTALL)
+    include(CMakePackageConfigHelpers)
 
-    add_executable(parsemidi example/parsemidi.cpp)
-    target_link_libraries(parsemidi PRIVATE minimidi)
-    target_compile_features(parsemidi PRIVATE cxx_std_20)
+    install(
+        DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/minimidi"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+    )
 
-    add_executable(redumpmidi example/redumpmidi.cpp)
-    target_link_libraries(redumpmidi PRIVATE minimidi)
+    install(
+        TARGETS minimidi
+        EXPORT minimidiTargets
+    )
 
-    add_executable(writemidi example/writemidi.cpp)
-    target_link_libraries(writemidi PRIVATE minimidi)
+    install(
+        EXPORT minimidiTargets
+        FILE minimidiTargets.cmake
+        NAMESPACE minimidi::
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/minimidi"
+    )
 
-    add_executable(sanitize_example example/sanitize_example.cpp)
-    target_link_libraries(sanitize_example PRIVATE minimidi)
-    target_compile_features(sanitize_example PRIVATE cxx_std_20)
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/minimidiConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/minimidiConfig.cmake"
+        INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/minimidi"
+        NO_SET_AND_CHECK_MACRO
+        NO_CHECK_REQUIRED_COMPONENTS_MACRO
+    )
 
-    include(FetchContent)
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/minimidiConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMinorVersion
+        ARCH_INDEPENDENT
+    )
 
-    FetchContent_Declare(
-            nanobench
-            GIT_REPOSITORY https://github.com/martinus/nanobench.git
-            GIT_TAG v4.3.11
-            GIT_SHALLOW TRUE)
+    install(
+        FILES
+            "${CMAKE_CURRENT_BINARY_DIR}/minimidiConfig.cmake"
+            "${CMAKE_CURRENT_BINARY_DIR}/minimidiConfigVersion.cmake"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/minimidi"
+    )
+endif()
 
-    FetchContent_MakeAvailable(nanobench)
-    add_executable(parsebench example/parsebench.cpp)
-    target_link_libraries(parsebench PRIVATE minimidi nanobench)
+if(MINIMIDI_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+if(MINIMIDI_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
+    add_subdirectory(bench)
 endif()

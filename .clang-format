@@ -21,7 +21,7 @@ AlignConsecutiveDeclarations: true
   # 对齐连续位域字段的风格
   # AlignConsecutiveBitFields: AcrossEmptyLinesAndComments
 
-# 对齐连续宏定义的风格
+  # 对齐连续宏定义的风格
 # AlignConsecutiveMacros: Consecutive #clang-format 12
 
 # 用于在使用反斜杠换行中对齐反斜杠的选项
@@ -59,10 +59,10 @@ AllowShortIfStatementsOnASingleLine: true
 # 允许短的循环保持在同一行
 AllowShortLoopsOnASingleLine: true
 
-  # 总是在定义返回类型后换行(deprecated)
-  #AlwaysBreakAfterDefinitionReturnType: None
+# 总是在定义返回类型后换行(deprecated)
+#AlwaysBreakAfterDefinitionReturnType: None
 
-# 总是在返回类型后换行: None, All, TopLevel(顶级函数，不包括在类中的函数),
+  # 总是在返回类型后换行: None, All, TopLevel(顶级函数，不包括在类中的函数),
 #   AllDefinitions(所有的定义，不包括声明), TopLevelDefinitions(所有的顶级函数的定义)
 
 # 函数声明返回类型后是否换行(None 自动，All全部，TopLevel...)
@@ -120,7 +120,7 @@ BreakBeforeBinaryOperators: All
 
   # 在大括号前换行: Attach(始终将大括号附加到周围的上下文), Linux(除函数、命名空间和类定义，与Attach类似),
   #   Mozilla(除枚举、函数、记录定义，与Attach类似), Stroustrup(除函数定义、catch、else，与Attach类似),
-#   Allman(总是在大括号前换行), GNU(总是在大括号前换行，并对于控制语句的大括号增加额外的缩进), WebKit(在函数前换行), Custom
+  #   Allman(总是在大括号前换行), GNU(总是在大括号前换行，并对于控制语句的大括号增加额外的缩进), WebKit(在函数前换行), Custom
 #   注：这里认为语句块也属于函数
 
 # 大括号的换行规则
@@ -138,7 +138,7 @@ BreakConstructorInitializers: AfterColon
 # 每行字符的限制，0表示没有限制
 ColumnLimit: 100
 
-# 描述具有特殊意义的注释的正则表达式，它不应该被分割为多行或以其它方式改变
+  # 描述具有特殊意义的注释的正则表达式，它不应该被分割为多行或以其它方式改变
 # CommentPragmas: ''
 
 # 如果为true，则连续的名称空间声明将在同一行上。如果为false，则在新行上声明每个名称空间。
@@ -192,7 +192,7 @@ MacroBlockEnd: ''
 # 连续空行的最大数量
 MaxEmptyLinesToKeep: 10
 
-# 命名空间的缩进: None, Inner(缩进嵌套的命名空间中的内容), All
+  # 命名空间的缩进: None, Inner(缩进嵌套的命名空间中的内容), All
 # NamespaceIndentation: Inner
 
 # 使用ObjC块时缩进宽度
@@ -219,7 +219,7 @@ PenaltyBreakString: 1000
 # 对于每个在行字符数限制之外的字符的penalty
 PenaltyExcessCharacter: 1000000
 
-# 对每一个空格缩进字符的penalty(相对于前导的非空格列计算)
+  # 对每一个空格缩进字符的penalty(相对于前导的非空格列计算)
 # PenaltyIndentedWhitespace: 0
 
 # 将函数的返回类型放到它自己的行的penalty
@@ -246,7 +246,7 @@ SpaceAfterLogicalNot: false
 # 在 template 关键字后插入一个空格
 SpaceAfterTemplateKeyword: false
 
-# 定义在什么情况下在指针限定符之前或之后放置空格
+  # 定义在什么情况下在指针限定符之前或之后放置空格
 # SpaceAroundPointerQualifiers: Before
 
 # 在赋值运算符之前添加空格
