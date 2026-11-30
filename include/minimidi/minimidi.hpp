@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -497,6 +498,74 @@ struct FileGuard {
 #else
     return std::fopen(path.c_str(), mode);
 #endif
+}
+
+[[nodiscard]] inline std::uint16_t encode_division_raw(const Division& division) {
+    if (const auto* tpq = std::get_if<TpqDivision>(&division)) {
+        if (tpq->ticks_per_quarter == 0u || tpq->ticks_per_quarter > kMaxTpq) {
+            throw std::invalid_argument("ticks_per_quarter must be in [1, 32767]");
+        }
+        return tpq->ticks_per_quarter;
+    }
+    const auto& smpte = std::get<SmpteDivision>(division);
+    if (smpte.frames_per_second >= 0) {
+        throw std::invalid_argument("SMPTE frames_per_second must be negative (bit 15 set)");
+    }
+    return static_cast<std::uint16_t>(
+        (static_cast<std::uint16_t>(static_cast<std::uint8_t>(smpte.frames_per_second)) << 8)
+        | static_cast<std::uint16_t>(smpte.ticks_per_frame)
+    );
+}
+
+[[nodiscard]] inline std::vector<std::uint8_t> read_all_bytes(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec) && !ec) {
+        throw std::filesystem::filesystem_error(
+            "Cannot read directory as MIDI file",
+            path,
+            std::make_error_code(std::errc::is_a_directory)
+        );
+    }
+
+    errno = 0;
+    FileGuard guard(open_file_binary(path, "rb"));
+    if (guard.fp == nullptr) {
+        const int err = errno != 0 ? errno : EIO;
+        throw std::filesystem::filesystem_error(
+            "Failed to open MIDI file for reading",
+            path,
+            std::error_code(err, std::generic_category())
+        );
+    }
+
+    std::vector<std::uint8_t> out;
+    const auto                file_sz = std::filesystem::file_size(path, ec);
+    if (!ec && file_sz > 0u && file_sz <= out.max_size()) {
+        out.reserve(static_cast<std::size_t>(file_sz));
+    }
+
+    std::array<std::uint8_t, 65536> buf{};
+    for (;;) {
+        errno                   = 0;
+        const std::size_t chunk = std::fread(buf.data(), 1, buf.size(), guard.fp);
+        if (chunk > 0u) { out.insert(out.end(), buf.data(), buf.data() + chunk); }
+        if (chunk < buf.size()) {
+            if (std::feof(guard.fp) != 0) { break; }
+            if (std::ferror(guard.fp) != 0) {
+#ifdef EINTR
+                if (errno == EINTR) {
+                    std::clearerr(guard.fp);
+                    continue;
+                }
+#endif
+                const int err = errno != 0 ? errno : EIO;
+                throw std::filesystem::filesystem_error(
+                    "Failed to read MIDI file", path, std::error_code(err, std::generic_category())
+                );
+            }
+        }
+    }
+    return out;
 }
 
 inline void write_all_bytes(const std::filesystem::path& path, ByteSpan bytes) {
@@ -1071,6 +1140,429 @@ private:
     std::uint16_t             track_count_   = 0;
     bool                      finished_      = false;
     bool                      writing_track_ = false;
+};
+
+/// Arena-backed owning MIDI track: stores 24-byte trivially copyable/destructible records plus a
+/// single contiguous bytes_ arena for variable-length Meta/SysEx payloads. Indexing and iterating
+/// yield `const Event` values whose spans borrow from bytes_ until the track is mutated or
+/// destroyed.
+class MidiTrack {
+public:
+    std::uint32_t eot_delta = 0;   ///< Preserved End-of-Track delta ticks.
+
+    [[nodiscard]] std::size_t size() const noexcept { return records_.size(); }
+    [[nodiscard]] bool        empty() const noexcept { return records_.empty(); }
+
+    void reserve(std::size_t event_count, std::size_t payload_bytes = 0) {
+        records_.reserve(event_count);
+        if (payload_bytes > 0u) { bytes_.reserve(payload_bytes); }
+    }
+
+    [[nodiscard]] const Event operator[](std::size_t i) const noexcept {
+        return materialize(records_[i]);
+    }
+
+    [[nodiscard]] const Event at(std::size_t i) const {
+        if (i >= records_.size()) { throw std::out_of_range("MidiTrack index out of range"); }
+        return materialize(records_[i]);
+    }
+
+    class Iterator {
+    public:
+        using difference_type = std::ptrdiff_t;
+        using value_type      = Event;
+
+        Iterator() = default;
+
+        [[nodiscard]] const Event operator*() const noexcept { return (*track_)[index_]; }
+
+        Iterator& operator++() noexcept {
+            ++index_;
+            return *this;
+        }
+
+        Iterator operator++(int) noexcept {
+            Iterator copy = *this;
+            ++index_;
+            return copy;
+        }
+
+        bool operator==(const Iterator&) const noexcept = default;
+
+    private:
+        friend class MidiTrack;
+
+        Iterator(const MidiTrack* track, std::size_t index) noexcept :
+            track_(track), index_(index) {}
+
+        const MidiTrack* track_ = nullptr;
+        std::size_t      index_ = 0;
+    };
+
+    [[nodiscard]] Iterator begin() const noexcept { return Iterator(this, 0u); }
+    [[nodiscard]] Iterator end() const noexcept { return Iterator(this, records_.size()); }
+
+    void push(std::uint64_t tick, ChannelMessage msg) { records_.push_back(Record{tick, msg}); }
+
+    void push(std::uint64_t tick, Meta msg) {
+        records_.reserve(records_.size() + 1u);
+        const std::uint32_t offset = append_payload(msg.data);
+        records_.push_back(
+            Record{tick, MetaRef{offset, static_cast<std::uint32_t>(msg.data.size()), msg.type}}
+        );
+    }
+
+    void push(std::uint64_t tick, SysEx msg) {
+        records_.reserve(records_.size() + 1u);
+        const std::uint32_t offset = append_payload(msg.data);
+        records_.push_back(
+            Record{tick, SysExRef{offset, static_cast<std::uint32_t>(msg.data.size()), msg.kind}}
+        );
+    }
+
+    /// Appends an Event; self-alias safe even when ev borrows from this track's bytes_ arena.
+    void push(const Event& ev) {
+        std::visit([&](const auto& body) { push(ev.tick, body); }, ev.body);
+    }
+
+    void push_tempo(std::uint64_t tick, std::uint32_t mspq) {
+        if (mspq > detail::kMaxMspq) {
+            throw std::invalid_argument("SetTempo mspq must be <= 16777215");
+        }
+        const std::array<std::uint8_t, 3> payload{
+            static_cast<std::uint8_t>((mspq >> 16) & 0xFFu),
+            static_cast<std::uint8_t>((mspq >> 8) & 0xFFu),
+            static_cast<std::uint8_t>(mspq & 0xFFu),
+        };
+        push(tick, Meta{static_cast<std::uint8_t>(MetaType::SetTempo), ByteSpan{payload}});
+    }
+
+    void push_time_signature(std::uint64_t tick, const TimeSignatureData& ts) {
+        if (ts.numerator == 0u) {
+            throw std::invalid_argument("TimeSignature numerator must be >= 1");
+        }
+        const std::uint8_t den_pow = detail::encode_time_sig_denominator(ts.denominator);
+        const std::array<std::uint8_t, 4> payload{
+            ts.numerator,
+            den_pow,
+            ts.clocks_per_click,
+            ts.thirty_seconds_per_beat,
+        };
+        push(tick, Meta{static_cast<std::uint8_t>(MetaType::TimeSignature), ByteSpan{payload}});
+    }
+
+    void push_key_signature(std::uint64_t tick, const KeySignatureData& ks) {
+        if (ks.fifths < -7 || ks.fifths > 7) {
+            throw std::invalid_argument("KeySignature fifths must be in [-7, 7]");
+        }
+        const std::array<std::uint8_t, 2> payload{
+            static_cast<std::uint8_t>(ks.fifths),
+            static_cast<std::uint8_t>(ks.minor ? 1u : 0u),
+        };
+        push(tick, Meta{static_cast<std::uint8_t>(MetaType::KeySignature), ByteSpan{payload}});
+    }
+
+    void push_text(std::uint64_t tick, MetaType type, std::string_view text) {
+        const ByteSpan payload = text.empty() ?
+                                     ByteSpan{} :
+                                     ByteSpan{
+                                         reinterpret_cast<const std::uint8_t*>(text.data()),
+                                         text.size(),
+                                     };
+        push(tick, Meta{static_cast<std::uint8_t>(type), payload});
+    }
+
+    /// Replaces event i in place; self-alias safe even when ev borrows from this track's arena.
+    void replace(std::size_t i, const Event& ev) {
+        if (i >= records_.size()) { throw std::out_of_range("MidiTrack index out of range"); }
+        if (const auto* msg = std::get_if<ChannelMessage>(&ev.body)) {
+            records_[i] = Record{ev.tick, *msg};
+        } else if (const auto* meta = std::get_if<Meta>(&ev.body)) {
+            const std::uint32_t offset = append_payload(meta->data);
+            records_[i]                = Record{
+                ev.tick,
+                MetaRef{offset, static_cast<std::uint32_t>(meta->data.size()), meta->type},
+            };
+        } else {
+            const auto&         sysex  = std::get<SysEx>(ev.body);
+            const std::uint32_t offset = append_payload(sysex.data);
+            records_[i]                = Record{
+                ev.tick,
+                SysExRef{offset, static_cast<std::uint32_t>(sysex.data.size()), sysex.kind},
+            };
+        }
+    }
+
+    /// Removes record i (reclaim unused arena bytes via compact()).
+    void erase(std::size_t i) {
+        if (i >= records_.size()) { throw std::out_of_range("MidiTrack index out of range"); }
+        records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+
+    /// Stable sort on 24-byte POD records by tick (never touches bytes_ arena).
+    void sort() {
+        std::stable_sort(records_.begin(), records_.end(), [](const Record& a, const Record& b) {
+            return a.tick < b.tick;
+        });
+    }
+
+    void clear() noexcept {
+        records_.clear();
+        bytes_.clear();
+        eot_delta = 0u;
+    }
+
+    /// Reclaims unused bytes_ arena space left by replace() / erase().
+    void compact() {
+        std::size_t needed = 0;
+        for (const Record& rec : records_) {
+            if (const auto* m = std::get_if<MetaRef>(&rec.body)) {
+                needed += m->len;
+            } else if (const auto* s = std::get_if<SysExRef>(&rec.body)) {
+                needed += s->len;
+            }
+        }
+
+        std::vector<std::uint8_t> next_bytes;
+        next_bytes.reserve(needed);
+        std::vector<Record> next_records = records_;
+
+        for (Record& rec : next_records) {
+            if (auto* m = std::get_if<MetaRef>(&rec.body)) {
+                const auto new_offset = static_cast<std::uint32_t>(next_bytes.size());
+                if (m->len > 0u) {
+                    const auto* src = bytes_.data() + m->offset;
+                    next_bytes.insert(next_bytes.end(), src, src + m->len);
+                }
+                m->offset = new_offset;
+            } else if (auto* s = std::get_if<SysExRef>(&rec.body)) {
+                const auto new_offset = static_cast<std::uint32_t>(next_bytes.size());
+                if (s->len > 0u) {
+                    const auto* src = bytes_.data() + s->offset;
+                    next_bytes.insert(next_bytes.end(), src, src + s->len);
+                }
+                s->offset = new_offset;
+            }
+        }
+
+        records_.swap(next_records);
+        bytes_.swap(next_bytes);
+    }
+
+    [[nodiscard]] bool operator==(const MidiTrack& other) const noexcept {
+        if (eot_delta != other.eot_delta || records_.size() != other.records_.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < records_.size(); ++i) {
+            if ((*this)[i] != other[i]) { return false; }
+        }
+        return true;
+    }
+
+private:
+    struct MetaRef {
+        std::uint32_t offset;
+        std::uint32_t len;
+        std::uint8_t  type;
+    };
+
+    struct SysExRef {
+        std::uint32_t offset;
+        std::uint32_t len;
+        std::uint8_t  kind;
+    };
+
+    struct Record {
+        std::uint64_t                                   tick = 0;
+        std::variant<ChannelMessage, MetaRef, SysExRef> body = ChannelMessage{};
+    };
+
+    static_assert(sizeof(Record) == 24, "MidiTrack::Record must be 24 bytes");
+    static_assert(std::is_trivially_copyable_v<Record>, "MidiTrack::Record must be trivial");
+    static_assert(
+        std::is_trivially_destructible_v<Record>, "MidiTrack::Record must be trivially destructible"
+    );
+
+    [[nodiscard]] Event materialize(const Record& rec) const noexcept {
+        if (const auto* msg = std::get_if<ChannelMessage>(&rec.body)) {
+            return Event{rec.tick, *msg};
+        }
+        if (const auto* m = std::get_if<MetaRef>(&rec.body)) {
+            const ByteSpan span
+                = m->len == 0u ? ByteSpan{} : ByteSpan{bytes_.data() + m->offset, m->len};
+            return Event{rec.tick, Meta{m->type, span}};
+        }
+        const auto&    s    = std::get<SysExRef>(rec.body);
+        const ByteSpan span = s.len == 0u ? ByteSpan{} : ByteSpan{bytes_.data() + s.offset, s.len};
+        return Event{rec.tick, SysEx{s.kind, span}};
+    }
+
+    [[nodiscard]] std::uint32_t append_payload(ByteSpan data) {
+        if (data.empty()) { return static_cast<std::uint32_t>(bytes_.size()); }
+        constexpr std::size_t kMaxArena = std::numeric_limits<std::uint32_t>::max();
+        if (data.size() > kMaxArena || bytes_.size() > kMaxArena - data.size()) {
+            throw std::overflow_error("MidiTrack payload arena exceeds UINT32_MAX bytes");
+        }
+        const std::size_t dst_offset = bytes_.size();
+        const bool        self_aliased
+            = !bytes_.empty() && !std::less<const std::uint8_t*>{}(data.data(), bytes_.data())
+              && std::less<const std::uint8_t*>{}(data.data(), bytes_.data() + bytes_.size());
+        if (self_aliased) {
+            const auto src_offset = static_cast<std::size_t>(data.data() - bytes_.data());
+            bytes_.resize(dst_offset + data.size());
+            std::memcpy(bytes_.data() + dst_offset, bytes_.data() + src_offset, data.size());
+        } else {
+            bytes_.insert(bytes_.end(), data.begin(), data.end());
+        }
+        return static_cast<std::uint32_t>(dst_offset);
+    }
+
+    std::vector<Record>       records_;
+    std::vector<std::uint8_t> bytes_;
+};
+
+/// Materialized lossless Standard MIDI File document built directly over MidiFileReader and
+/// MidiFileWriter. `tracks.size()` is the sole track-count authority.
+struct MidiFile {
+    std::uint16_t          format   = 1;
+    Division               division = TpqDivision{960};
+    std::vector<MidiTrack> tracks;
+
+    [[nodiscard]] static MidiFile from_bytes(ByteSpan bytes) {
+        const auto reader = MidiFileReader::from_bytes(bytes);
+        MidiFile   file;
+        file.format   = reader.header().format;
+        file.division = reader.header().division;
+        file.tracks.reserve(std::min<std::size_t>(reader.header().track_count, bytes.size() / 8u));
+
+        for (MidiTrackReader trk_reader : reader) {
+            MidiTrack  track;
+            const auto eot  = trk_reader.for_each([&](const Event& ev) {
+                track.push(ev);
+                return true;
+            });
+            track.eot_delta = eot.value_or(0u);
+            file.tracks.push_back(std::move(track));
+        }
+        return file;
+    }
+
+    [[nodiscard]] static MidiFile read_file(const std::filesystem::path& path) {
+        const auto bytes = detail::read_all_bytes(path);
+        return from_bytes(bytes);
+    }
+
+    void sort() {
+        for (MidiTrack& track : tracks) { track.sort(); }
+    }
+
+    /// Checked SMF serialization via MidiFileWriter (rejects unsorted ticks and invalid values).
+    [[nodiscard]] std::vector<std::uint8_t> to_bytes() const {
+        if (tracks.size() > detail::kMaxTracks) {
+            throw std::overflow_error("SMF track count exceeds 65535");
+        }
+        MidiFileWriter writer(format, division);
+        for (const MidiTrack& track : tracks) {
+            writer.write_track(
+                [&](MidiTrackWriter& w) {
+                    std::uint64_t prev_tick = 0;
+                    for (const Event ev : track) {
+                        if (ev.tick < prev_tick) {
+                            throw std::invalid_argument(
+                                "MidiTrack events must be sorted by non-decreasing tick"
+                            );
+                        }
+                        const std::uint64_t delta = ev.tick - prev_tick;
+                        prev_tick                 = ev.tick;
+                        w.write(delta, ev.body);
+                    }
+                },
+                track.eot_delta
+            );
+        }
+        return writer.finish();
+    }
+
+    void write_file(const std::filesystem::path& path) const {
+        const auto bytes = to_bytes();
+        detail::write_all_bytes(path, bytes);
+    }
+
+    /// Raw payload replay: rejects unsorted ticks and structural framing overflows, while
+    /// preserving >127 channel data bytes, unknown Meta/SysEx payloads, exact ticks, and EOT
+    /// delta (status bytes are emitted deterministically without running status).
+    [[nodiscard]] std::vector<std::uint8_t> to_bytes_raw() const {
+        if (format > 2u) { throw std::invalid_argument("SMF format must be 0, 1, or 2"); }
+        if (format == 0u && tracks.size() > 1u) {
+            throw std::invalid_argument("SMF Format 0 allows at most 1 track");
+        }
+        if (tracks.size() > detail::kMaxTracks) {
+            throw std::overflow_error("SMF track count exceeds 65535");
+        }
+        const std::uint16_t div_raw = detail::encode_division_raw(division);
+
+        std::vector<std::uint8_t> out;
+        out.reserve(14u + tracks.size() * 16u);
+        out.push_back('M');
+        out.push_back('T');
+        out.push_back('h');
+        out.push_back('d');
+        detail::append_be32(out, 6u);
+        detail::append_be16(out, format);
+        detail::append_be16(out, static_cast<std::uint16_t>(tracks.size()));
+        detail::append_be16(out, div_raw);
+
+        for (const MidiTrack& track : tracks) {
+            detail::check_vlq(track.eot_delta, "End-of-Track delta");
+            const std::size_t chunk_hdr_pos = out.size();
+            out.push_back('M');
+            out.push_back('T');
+            out.push_back('r');
+            out.push_back('k');
+            detail::append_be32(out, 0u);
+            const std::size_t payload_start = out.size();
+
+            std::uint64_t prev_tick = 0;
+            for (const Event ev : track) {
+                if (ev.tick < prev_tick) {
+                    throw std::invalid_argument(
+                        "MidiTrack events must be sorted by non-decreasing tick"
+                    );
+                }
+                const std::uint64_t delta = ev.tick - prev_tick;
+                prev_tick                 = ev.tick;
+
+                if (const auto* msg = std::get_if<ChannelMessage>(&ev.body)) {
+                    detail::append_channel_message(out, delta, *msg, false);
+                } else if (const auto* meta = std::get_if<Meta>(&ev.body)) {
+                    detail::append_meta_message(out, delta, *meta, true);
+                } else {
+                    detail::append_sysex_message(out, delta, std::get<SysEx>(ev.body));
+                }
+            }
+
+            detail::append_vlq(out, track.eot_delta);
+            out.push_back(0xFFu);
+            out.push_back(static_cast<std::uint8_t>(MetaType::EndOfTrack));
+            out.push_back(0x00u);
+
+            const std::size_t chunk_len = out.size() - payload_start;
+            if (chunk_len > std::numeric_limits<std::uint32_t>::max()) {
+                throw std::overflow_error("SMF MTrk chunk length exceeds UINT32_MAX");
+            }
+            detail::write_be32_at(
+                out.data() + chunk_hdr_pos + 4u, static_cast<std::uint32_t>(chunk_len)
+            );
+        }
+        return out;
+    }
+
+    void write_file_raw(const std::filesystem::path& path) const {
+        const auto bytes = to_bytes_raw();
+        detail::write_all_bytes(path, bytes);
+    }
+
+    bool operator==(const MidiFile&) const = default;
 };
 
 }   // namespace minimidi

@@ -13,11 +13,13 @@ if(NOT TARGET Catch2::Catch2WithMain)
     endif()
 endif()
 
-function(minimidi_apply_strict_warnings target)
+function(minimidi_apply_strict_warnings target strict_pedantic)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /WX /permissive-)
-    else()
+    elseif(strict_pedantic)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -pedantic-errors -Werror)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
     endif()
 endfunction()
 
@@ -26,17 +28,18 @@ add_executable(
     test_wire.cpp
     test_reader.cpp
     test_writer.cpp
+    test_dom.cpp
 )
 target_link_libraries(minimidi_tests PRIVATE minimidi::minimidi Catch2::Catch2WithMain)
 target_compile_definitions(
     minimidi_tests
     PRIVATE MINIMIDI_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata"
 )
-minimidi_apply_strict_warnings(minimidi_tests)
+minimidi_apply_strict_warnings(minimidi_tests OFF)
 
 add_executable(minimidi_header_audit header_audit.cpp)
 target_link_libraries(minimidi_header_audit PRIVATE minimidi::minimidi)
-minimidi_apply_strict_warnings(minimidi_header_audit)
+minimidi_apply_strict_warnings(minimidi_header_audit ON)
 
 add_test(NAME minimidi_tests COMMAND minimidi_tests)
 add_test(NAME minimidi_header_audit COMMAND minimidi_header_audit)
