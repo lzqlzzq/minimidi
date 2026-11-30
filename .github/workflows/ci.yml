@@ -52,7 +52,7 @@ jobs:
           - name: windows-msvc
             os: windows-latest
             cxx: cl
-            generator: "Visual Studio 17 2022"
+            generator: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -71,7 +71,7 @@ jobs:
       - name: Configure
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cmake -S . -B build -G "${{ matrix.generator }}" -DMINIMIDI_BUILD_TESTS=ON -DMINIMIDI_BUILD_BENCHMARKS=ON
+            cmake -S . -B build -DMINIMIDI_BUILD_TESTS=ON -DMINIMIDI_BUILD_BENCHMARKS=ON
           else
             cmake -S . -B build -G "${{ matrix.generator }}" -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMINIMIDI_BUILD_TESTS=ON -DMINIMIDI_BUILD_BENCHMARKS=ON
           fi

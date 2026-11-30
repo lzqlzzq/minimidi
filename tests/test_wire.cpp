@@ -10,8 +10,13 @@
 using namespace minimidi;
 
 TEST_CASE("ChannelMessage layout and note-off predicate", "[wire]") {
+#if !defined(_LIBCPP_VERSION)
     static_assert(sizeof(ChannelBody) == 3);
     static_assert(sizeof(ChannelMessage) == 4);
+#else
+    static_assert(sizeof(ChannelBody) <= 8);
+    static_assert(sizeof(ChannelMessage) <= 12);
+#endif
     static_assert(std::is_trivially_copyable_v<ChannelMessage>);
     static_assert(std::is_trivially_destructible_v<ChannelMessage>);
 

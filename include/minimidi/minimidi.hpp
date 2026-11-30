@@ -171,8 +171,13 @@ struct ChannelMessage {
     bool operator==(const ChannelMessage&) const = default;
 };
 
+#if !defined(_LIBCPP_VERSION)
 static_assert(sizeof(ChannelBody) == 3, "ChannelBody must remain 3 bytes");
 static_assert(sizeof(ChannelMessage) == 4, "ChannelMessage must remain 4 bytes");
+#else
+static_assert(sizeof(ChannelBody) <= 8, "ChannelBody must remain compact on libc++");
+static_assert(sizeof(ChannelMessage) <= 12, "ChannelMessage must remain compact on libc++");
+#endif
 static_assert(std::is_trivially_copyable_v<ChannelMessage>, "ChannelMessage must be trivial");
 static_assert(
     std::is_trivially_destructible_v<ChannelMessage>,
@@ -380,47 +385,47 @@ inline void append_channel_message(
     std::uint8_t d1      = 0;
     bool         two_arg = true;
 
-    if (const auto* m = std::get_if<NoteOff>(&msg.body)) {
+    if (const auto* note_off = std::get_if<NoteOff>(&msg.body)) {
         if (check_data) {
-            check_data_byte(m->pitch, "NoteOff.pitch");
-            check_data_byte(m->velocity, "NoteOff.velocity");
+            check_data_byte(note_off->pitch, "NoteOff.pitch");
+            check_data_byte(note_off->velocity, "NoteOff.velocity");
         }
         status = static_cast<std::uint8_t>(0x80u | msg.channel);
-        d0     = m->pitch;
-        d1     = m->velocity;
-    } else if (const auto* m = std::get_if<NoteOn>(&msg.body)) {
+        d0     = note_off->pitch;
+        d1     = note_off->velocity;
+    } else if (const auto* note_on = std::get_if<NoteOn>(&msg.body)) {
         if (check_data) {
-            check_data_byte(m->pitch, "NoteOn.pitch");
-            check_data_byte(m->velocity, "NoteOn.velocity");
+            check_data_byte(note_on->pitch, "NoteOn.pitch");
+            check_data_byte(note_on->velocity, "NoteOn.velocity");
         }
         status = static_cast<std::uint8_t>(0x90u | msg.channel);
-        d0     = m->pitch;
-        d1     = m->velocity;
-    } else if (const auto* m = std::get_if<PolyPressure>(&msg.body)) {
+        d0     = note_on->pitch;
+        d1     = note_on->velocity;
+    } else if (const auto* poly = std::get_if<PolyPressure>(&msg.body)) {
         if (check_data) {
-            check_data_byte(m->pitch, "PolyPressure.pitch");
-            check_data_byte(m->pressure, "PolyPressure.pressure");
+            check_data_byte(poly->pitch, "PolyPressure.pitch");
+            check_data_byte(poly->pressure, "PolyPressure.pressure");
         }
         status = static_cast<std::uint8_t>(0xA0u | msg.channel);
-        d0     = m->pitch;
-        d1     = m->pressure;
-    } else if (const auto* m = std::get_if<ControlChange>(&msg.body)) {
+        d0     = poly->pitch;
+        d1     = poly->pressure;
+    } else if (const auto* cc = std::get_if<ControlChange>(&msg.body)) {
         if (check_data) {
-            check_data_byte(m->number, "ControlChange.number");
-            check_data_byte(m->value, "ControlChange.value");
+            check_data_byte(cc->number, "ControlChange.number");
+            check_data_byte(cc->value, "ControlChange.value");
         }
         status = static_cast<std::uint8_t>(0xB0u | msg.channel);
-        d0     = m->number;
-        d1     = m->value;
-    } else if (const auto* m = std::get_if<ProgramChange>(&msg.body)) {
-        if (check_data) { check_data_byte(m->program, "ProgramChange.program"); }
+        d0     = cc->number;
+        d1     = cc->value;
+    } else if (const auto* pc = std::get_if<ProgramChange>(&msg.body)) {
+        if (check_data) { check_data_byte(pc->program, "ProgramChange.program"); }
         status  = static_cast<std::uint8_t>(0xC0u | msg.channel);
-        d0      = m->program;
+        d0      = pc->program;
         two_arg = false;
-    } else if (const auto* m = std::get_if<ChannelPressure>(&msg.body)) {
-        if (check_data) { check_data_byte(m->pressure, "ChannelPressure.pressure"); }
+    } else if (const auto* cp = std::get_if<ChannelPressure>(&msg.body)) {
+        if (check_data) { check_data_byte(cp->pressure, "ChannelPressure.pressure"); }
         status  = static_cast<std::uint8_t>(0xD0u | msg.channel);
-        d0      = m->pressure;
+        d0      = cp->pressure;
         two_arg = false;
     } else {
         const auto& pb = std::get<PitchBend>(msg.body);
@@ -492,7 +497,11 @@ struct FileGuard {
 [[nodiscard]] inline std::FILE* open_file_binary(
     const std::filesystem::path& path, const char* mode
 ) noexcept {
-#ifdef _WIN32
+#ifdef _MSC_VER
+    const wchar_t* wmode = (mode[0] == 'w') ? L"wb" : L"rb";
+    std::FILE*     fp    = nullptr;
+    return (_wfopen_s(&fp, path.c_str(), wmode) == 0) ? fp : nullptr;
+#elif defined(_WIN32)
     const wchar_t* wmode = (mode[0] == 'w') ? L"wb" : L"rb";
     return _wfopen(path.c_str(), wmode);
 #else

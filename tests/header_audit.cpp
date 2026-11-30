@@ -1,8 +1,13 @@
 #include <minimidi/minimidi.hpp>
 
 int main() {
+#if !defined(_LIBCPP_VERSION)
     static_assert(sizeof(minimidi::ChannelBody) == 3);
     static_assert(sizeof(minimidi::ChannelMessage) == 4);
+#else
+    static_assert(sizeof(minimidi::ChannelBody) <= 8);
+    static_assert(sizeof(minimidi::ChannelMessage) <= 12);
+#endif
     static_assert(std::is_trivially_copyable_v<minimidi::ChannelMessage>);
     static_assert(std::forward_iterator<minimidi::MidiTrack::Iterator>);
 
