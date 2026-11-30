@@ -248,6 +248,7 @@ TEST_CASE(
         std::vector<std::uint8_t> read_back(
             (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()
         );
+        in.close();
         const auto reader = MidiFileReader::from_bytes(read_back);
         CHECK(reader.header().division == Division{SmpteDivision{-25, 40}});
         CHECK(reader.header().track_count == 1);
