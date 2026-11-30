@@ -6,6 +6,8 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <minimidi/minimidi.hpp>
@@ -197,13 +199,34 @@ TEST_CASE(
         );
     }
 
-    SECTION("Consumed writer rejects further calls with std::logic_error") {
+    SECTION("Consumed and moved-from writer rejects further calls with std::logic_error") {
+        static_assert(!std::is_copy_constructible_v<MidiFileWriter>);
+        static_assert(!std::is_copy_assignable_v<MidiFileWriter>);
+        static_assert(std::is_move_constructible_v<MidiFileWriter>);
+        static_assert(std::is_move_assignable_v<MidiFileWriter>);
+
         MidiFileWriter writer(1, 480);
         const auto     bytes = writer.finish();
         CHECK(bytes.size() == 14);
         CHECK_THROWS_AS(writer.write_track([](MidiTrackWriter&) {}), std::logic_error);
         CHECK_THROWS_AS((void)writer.finish(), std::logic_error);
         CHECK_THROWS_AS(writer.write_file("/tmp/should_not_be_created.mid"), std::logic_error);
+
+        MidiFileWriter src(1, 480);
+        src.write_track([](MidiTrackWriter& w) { w.write(0, ChannelMessage{0, NoteOn{60, 80}}); });
+        MidiFileWriter dst = std::move(src);
+        CHECK_THROWS_AS(src.write_track([](MidiTrackWriter&) {}), std::logic_error);
+        CHECK_THROWS_AS((void)src.finish(), std::logic_error);
+        CHECK_THROWS_AS(src.write_file("/tmp/should_not_be_created.mid"), std::logic_error);
+
+        dst.write_track([](MidiTrackWriter& w) { w.write(0, ChannelMessage{1, NoteOn{64, 90}}); });
+        MidiFileWriter assigned(1, 480);
+        assigned = std::move(dst);
+        CHECK_THROWS_AS((void)dst.finish(), std::logic_error);
+
+        const auto moved_bytes  = assigned.finish();
+        const auto moved_reader = MidiFileReader::from_bytes(moved_bytes);
+        CHECK(moved_reader.header().track_count == 2);
     }
 
     SECTION("write_file succeeds and consumes writer, and reports filesystem_error on bad path") {

@@ -1051,6 +1051,31 @@ public:
             return TpqDivision{static_cast<std::uint16_t>(ticks_per_quarter)};
         }()) {}
 
+    MidiFileWriter(const MidiFileWriter&)            = delete;
+    MidiFileWriter& operator=(const MidiFileWriter&) = delete;
+
+    MidiFileWriter(MidiFileWriter&& other) noexcept :
+        buf_(std::move(other.buf_)), format_(other.format_), track_count_(other.track_count_),
+        finished_(other.finished_), writing_track_(other.writing_track_) {
+        other.track_count_   = 0u;
+        other.finished_      = true;
+        other.writing_track_ = false;
+    }
+
+    MidiFileWriter& operator=(MidiFileWriter&& other) noexcept {
+        if (this != &other) {
+            buf_                 = std::move(other.buf_);
+            format_              = other.format_;
+            track_count_         = other.track_count_;
+            finished_            = other.finished_;
+            writing_track_       = other.writing_track_;
+            other.track_count_   = 0u;
+            other.finished_      = true;
+            other.writing_track_ = false;
+        }
+        return *this;
+    }
+
     /// Writes one complete MTrk chunk: automatically appends EndOfTrack, backfills chunk length,
     /// and rolls back the entire partial track if fn throws or a limit is violated.
     template<typename Fn>
@@ -1205,19 +1230,31 @@ public:
     void push(std::uint64_t tick, ChannelMessage msg) { records_.push_back(Record{tick, msg}); }
 
     void push(std::uint64_t tick, Meta msg) {
-        records_.reserve(records_.size() + 1u);
-        const std::uint32_t offset = append_payload(msg.data);
-        records_.push_back(
-            Record{tick, MetaRef{offset, static_cast<std::uint32_t>(msg.data.size()), msg.type}}
-        );
+        const std::size_t   saved_bytes = bytes_.size();
+        const std::uint32_t offset      = append_payload(msg.data);
+        try {
+            records_.push_back(
+                Record{tick, MetaRef{offset, static_cast<std::uint32_t>(msg.data.size()), msg.type}}
+            );
+        } catch (...) {
+            bytes_.resize(saved_bytes);
+            throw;
+        }
     }
 
     void push(std::uint64_t tick, SysEx msg) {
-        records_.reserve(records_.size() + 1u);
-        const std::uint32_t offset = append_payload(msg.data);
-        records_.push_back(
-            Record{tick, SysExRef{offset, static_cast<std::uint32_t>(msg.data.size()), msg.kind}}
-        );
+        const std::size_t   saved_bytes = bytes_.size();
+        const std::uint32_t offset      = append_payload(msg.data);
+        try {
+            records_.push_back(
+                Record{
+                    tick, SysExRef{offset, static_cast<std::uint32_t>(msg.data.size()), msg.kind}
+                }
+            );
+        } catch (...) {
+            bytes_.resize(saved_bytes);
+            throw;
+        }
     }
 
     /// Appends an Event; self-alias safe even when ev borrows from this track's bytes_ arena.

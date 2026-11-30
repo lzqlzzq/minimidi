@@ -111,6 +111,22 @@ TEST_CASE("MidiTrack editing, self-alias push/replace, sort, and compact", "[dom
     CHECK(track == MidiTrack{});
 }
 
+TEST_CASE("MidiTrack bulk Meta and SysEx pushes preserve geometric growth", "[dom]") {
+    MidiTrack                         track;
+    const std::array<std::uint8_t, 3> tempo_payload{0x07, 0xA1, 0x20};
+    const std::array<std::uint8_t, 3> sysex_payload{0x7E, 0x7F, 0xF7};
+
+    constexpr std::size_t kCount = 10000;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        track.push(i * 10u, Meta{static_cast<std::uint8_t>(MetaType::SetTempo), tempo_payload});
+        track.push(i * 10u + 5u, SysEx{0xF0, sysex_payload});
+    }
+    REQUIRE(track.size() == kCount * 2u);
+    CHECK(std::get<Meta>(track[0].body).tempo_mspq() == 500000u);
+    CHECK(std::get<Meta>(track[kCount * 2u - 2u].body).tempo_mspq() == 500000u);
+    CHECK(std::get<SysEx>(track[kCount * 2u - 1u].body).data.size() == 3u);
+}
+
 TEST_CASE("MidiFile checked vs raw-payload replay and unsorted tick rejection", "[dom]") {
     // Build a raw SMF containing: >127 data bytes, unknown Meta (0x7F), 0xF7 SysEx, non-zero EOT.
     std::vector<std::uint8_t> raw_smf{
