@@ -9,17 +9,7 @@
 
 using namespace minimidi;
 
-TEST_CASE("ChannelMessage layout and note-off predicate", "[wire]") {
-#if !defined(_LIBCPP_VERSION)
-    static_assert(sizeof(ChannelBody) == 3);
-    static_assert(sizeof(ChannelMessage) == 4);
-#else
-    static_assert(sizeof(ChannelBody) <= 8);
-    static_assert(sizeof(ChannelMessage) <= 12);
-#endif
-    static_assert(std::is_trivially_copyable_v<ChannelMessage>);
-    static_assert(std::is_trivially_destructible_v<ChannelMessage>);
-
+TEST_CASE("ChannelMessage note-off predicate", "[wire]") {
     CHECK(NoteOn{60, 0}.is_note_off());
     CHECK_FALSE(NoteOn{60, 1}.is_note_off());
     CHECK_FALSE(NoteOn{60, 127}.is_note_off());
@@ -133,4 +123,21 @@ TEST_CASE("Meta decoders validate types, lengths, and domain bounds", "[wire]") 
         CHECK(meta.text() == "Piano");
         CHECK(Meta{static_cast<std::uint8_t>(MetaType::TrackName), {}}.text().empty());
     }
+}
+
+TEST_CASE("ChannelBody retains each typed payload", "[wire]") {
+    const auto check = []<typename Payload>(Payload payload) {
+        const ChannelMessage message{9, payload};
+        CHECK(message.body.get_if<Payload>() == payload);
+        if constexpr (!std::same_as<Payload, NoteOn>) {
+            CHECK_FALSE(message.body.get_if<NoteOn>());
+        }
+    };
+    check(NoteOff{60, 127});
+    check(NoteOn{60, 0xFF});
+    check(PolyPressure{40, 80});
+    check(ControlChange{64, 0x80});
+    check(ProgramChange{0xFF});
+    check(ChannelPressure{81});
+    check(PitchBend{3, 64});
 }

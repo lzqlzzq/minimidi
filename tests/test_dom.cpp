@@ -2,8 +2,11 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <iterator>
+#include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -12,6 +15,47 @@
 #include <minimidi/minimidi.hpp>
 
 using namespace minimidi;
+
+namespace {
+
+struct AllocationProbe {
+    std::size_t fail_at   = 0;
+    std::size_t count     = 0;
+    std::size_t min_bytes = 0;
+    std::size_t max_bytes = std::numeric_limits<std::size_t>::max();
+};
+
+// The global allocation replacement needs thread-local access to the active test probe.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+thread_local AllocationProbe* allocation_probe = nullptr;
+
+struct ScopedAllocationProbe {
+    explicit ScopedAllocationProbe(AllocationProbe& probe) { allocation_probe = &probe; }
+    ~ScopedAllocationProbe() { allocation_probe = nullptr; }
+};
+
+}   // namespace
+
+// NOLINTBEGIN(cppcoreguidelines-owning-memory)
+void* operator new(std::size_t size) {
+    if (auto* probe = allocation_probe;
+        probe && size >= probe->min_bytes && size <= probe->max_bytes) {
+        if (++probe->count == probe->fail_at) { throw std::bad_alloc{}; }
+    }
+    if (void* memory = std::malloc(size == 0 ? 1 : size)) { return memory; }
+    throw std::bad_alloc{};
+}
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    try {
+        return ::operator new(size);
+    } catch (const std::bad_alloc&) { return nullptr; }
+}
+
+void operator delete(void* memory, const std::nothrow_t&) noexcept { std::free(memory); }
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+// NOLINTEND(cppcoreguidelines-owning-memory)
 
 namespace {
 
@@ -50,13 +94,23 @@ TEST_CASE("MidiTrack editing, self-alias push/replace, sort, and compact", "[dom
     CHECK_THROWS_AS(track.replace(0, Event{}), std::out_of_range);
 
     track.reserve(4, 16);
-    track.push_text(100, MetaType::TrackName, "LongTrackNameForReallocationStressTest_0123456789");
+    constexpr std::string_view kTrackName = "LongTrackNameForReallocationStressTest_0123456789";
+    track.push(
+        100,
+        Meta{
+            0x03,
+            ByteSpan{reinterpret_cast<const std::uint8_t*>(kTrackName.data()), kTrackName.size()}
+        }
+    );
     track.push(50, ChannelMessage{0, NoteOn{60, 100}});
     const std::array<std::uint8_t, 4> sysex_bytes{0x7E, 0x01, 0x02, 0xF7};
     track.push(50, SysEx{0xF0, sysex_bytes});
-    track.push_tempo(0, 500000);
-    track.push_time_signature(0, TimeSignatureData{6, 8, 24, 8});
-    track.push_key_signature(0, KeySignatureData{3, false});
+    const std::array<std::uint8_t, 3> tempo{0x07, 0xa1, 0x20};
+    const std::array<std::uint8_t, 4> time_signature{6, 3, 24, 8};
+    const std::array<std::uint8_t, 2> key_signature{3, 0};
+    track.push(0, Meta{0x51, tempo});
+    track.push(0, Meta{0x58, time_signature});
+    track.push(0, Meta{0x59, key_signature});
     track.eot_delta = 12;
 
     REQUIRE(track.size() == 6);
@@ -72,7 +126,7 @@ TEST_CASE("MidiTrack editing, self-alias push/replace, sort, and compact", "[dom
     );
     CHECK(std::get<SysEx>(track[track.size() - 1].body).data.size() == 4);
 
-    // Self-aliasing replace(i, track[j]) also forces bytes_ growth safely under ASan.
+    // Replace can borrow a payload from a different record in the same arena.
     const std::size_t last_meta_idx = track.size() - 2;
     track.replace(1, track[last_meta_idx]);
     CHECK(
@@ -111,16 +165,21 @@ TEST_CASE("MidiTrack editing, self-alias push/replace, sort, and compact", "[dom
     CHECK(track == MidiTrack{});
 }
 
-TEST_CASE("MidiTrack bulk Meta and SysEx pushes preserve geometric growth", "[dom]") {
+TEST_CASE("MidiTrack bulk Meta and SysEx pushes preserve geometric growth", "[dom][push-growth]") {
     MidiTrack                         track;
     const std::array<std::uint8_t, 3> tempo_payload{0x07, 0xA1, 0x20};
     const std::array<std::uint8_t, 3> sysex_payload{0x7E, 0x7F, 0xF7};
 
     constexpr std::size_t kCount = 10000;
-    for (std::size_t i = 0; i < kCount; ++i) {
-        track.push(i * 10u, Meta{static_cast<std::uint8_t>(MetaType::SetTempo), tempo_payload});
-        track.push(i * 10u + 5u, SysEx{0xF0, sysex_payload});
+    AllocationProbe       probe;
+    {
+        const ScopedAllocationProbe observe(probe);
+        for (std::size_t i = 0; i < kCount; ++i) {
+            track.push(i * 10u, Meta{static_cast<std::uint8_t>(MetaType::SetTempo), tempo_payload});
+            track.push(i * 10u + 5u, SysEx{0xF0, sysex_payload});
+        }
     }
+    CHECK(probe.count < 100);
     REQUIRE(track.size() == kCount * 2u);
     CHECK(std::get<Meta>(track[0].body).tempo_mspq() == 500000u);
     CHECK(std::get<Meta>(track[kCount * 2u - 2u].body).tempo_mspq() == 500000u);
@@ -206,7 +265,7 @@ TEST_CASE("MidiFile checked vs raw-payload replay and unsorted tick rejection", 
     CHECK_THROWS_AS((void)unsorted.to_bytes(), std::invalid_argument);
     CHECK_THROWS_AS((void)unsorted.to_bytes_raw(), std::invalid_argument);
 
-    unsorted.sort();
+    unsorted.tracks[0].sort();
     const auto sorted_bytes = unsorted.to_bytes();
     CHECK(MidiFile::from_bytes(sorted_bytes) == unsorted);
 }
@@ -240,4 +299,81 @@ TEST_CASE("MidiFile read_file, write_file, write_file_raw, and real fixtures rou
     CHECK_THROWS_AS(empty_file.write_file_raw(tmp_dir), std::filesystem::filesystem_error);
 
     std::filesystem::remove_all(tmp_dir);
+}
+
+TEST_CASE(
+    "MidiTrack copy assignment preserves its old arena on allocation failure", "[dom][copy-failure]"
+) {
+    const std::array<std::uint8_t, 3> old_data{1, 2, 3};
+    MidiTrack                         destination;
+    destination.eot_delta = 1;
+    destination.push(0, Meta{0x7F, old_data});
+    const MidiTrack                      original = destination;
+    MidiTrack                            source;
+    const std::array<std::uint8_t, 4096> new_data{};
+    source.eot_delta = 2;
+    source.push(1, SysEx{0xF7, new_data});
+    source.push(2, SysEx{0xF7, new_data});
+    AllocationProbe probe{.fail_at = 1, .min_bytes = new_data.size()};
+    bool            failed = false;
+    {
+        const ScopedAllocationProbe observe(probe);
+        try {
+            destination = source;
+        } catch (const std::bad_alloc&) { failed = true; }
+    }
+    REQUIRE(failed);
+    REQUIRE(destination.size() == original.size());
+    CHECK(destination == original);
+}
+
+TEST_CASE("Failed MidiTrack push preserves existing payload addresses", "[dom][push-failure]") {
+    const std::array<std::uint8_t, 128>  old_data{};
+    const std::array<std::uint8_t, 4096> new_data{};
+    MidiTrack                            track;
+    track.reserve(1);
+    track.push(0, Meta{0x7F, old_data});
+    const auto address
+        = reinterpret_cast<std::uintptr_t>(std::get<Meta>(track[0].body).data.data());
+    AllocationProbe probe{.fail_at = 1, .max_bytes = old_data.size() - 1};
+    bool            failed = false;
+    {
+        const ScopedAllocationProbe observe(probe);
+        try {
+            track.push(1, SysEx{0xF7, new_data});
+        } catch (const std::bad_alloc&) { failed = true; }
+    }
+    REQUIRE(failed);
+    REQUIRE(track.size() == 1);
+    const auto payload = std::get<Meta>(track[0].body).data;
+    CHECK(reinterpret_cast<std::uintptr_t>(payload.data()) == address);
+    CHECK(std::ranges::equal(payload, old_data));
+}
+
+TEST_CASE(
+    "Self-aliased replace preserves data through arena reallocation", "[dom][replace-growth]"
+) {
+    const std::array<std::uint8_t, 128> original{1, 2, 3, 0xF7};
+    MidiTrack                           track;
+    track.push(0, SysEx{0xF7, original});
+    track.push(1, ChannelMessage{});
+    track.compact();
+    const auto address
+        = reinterpret_cast<std::uintptr_t>(std::get<SysEx>(track[0].body).data.data());
+    bool reallocated = false;
+    for (int attempt = 0; attempt < 16 && !reallocated; ++attempt) {
+        track.replace(1, track[0]);
+        const auto payload = std::get<SysEx>(track[1].body).data;
+        CHECK(std::ranges::equal(payload, original));
+        reallocated = reinterpret_cast<std::uintptr_t>(std::get<SysEx>(track[0].body).data.data())
+                      != address;
+    }
+    CHECK(reallocated);
+}
+
+TEST_CASE("MidiTrack reserve rejects impossible capacities", "[dom][reserve-limit]") {
+    MidiTrack  track;
+    const auto size = std::numeric_limits<std::size_t>::max();
+    CHECK_THROWS_AS(track.reserve(size), std::overflow_error);
+    CHECK_THROWS_AS(track.reserve(0, size), std::overflow_error);
 }

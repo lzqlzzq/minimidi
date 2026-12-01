@@ -80,7 +80,6 @@ TEST_CASE("MidiFileReader parses MThd in O(1), extra bytes, SMPTE, and Format 2"
 
         std::size_t track_seen = 0;
         for (MidiTrackReader track : reader) {
-            CHECK(track.track_index() == 0);
             std::size_t count = 0;
             const auto  eot   = track.for_each([&](const Event& ev) {
                 ++count;
@@ -412,7 +411,6 @@ TEST_CASE("MidiFileReader parses real MIDI fixtures", "[reader]") {
         std::size_t tracks    = 0;
         std::size_t event_cnt = 0;
         for (MidiTrackReader track : reader) {
-            CHECK(track.track_index() == tracks);
             const auto eot = track.for_each([&](const Event&) {
                 ++event_cnt;
                 return true;
@@ -423,4 +421,17 @@ TEST_CASE("MidiFileReader parses real MIDI fixtures", "[reader]") {
         CHECK(tracks > 0);
         CHECK(event_cnt > 0);
     }
+}
+
+TEST_CASE("Format 0 rejects a two-track declaration", "[reader][format-zero]") {
+    auto bytes = make_header(0, 2, 480);
+    append_chunk(bytes, "MTrk", {0, 0xFF, 0x2F, 0});
+    append_chunk(bytes, "MTrk", {0, 0xFF, 0x2F, 0});
+    CHECK_THROWS_AS((void)MidiFileReader::from_bytes(bytes), ParseError);
+}
+
+TEST_CASE("Track visitor accepts a pointer to an Event member", "[reader][invoke]") {
+    const auto bytes = make_single_track({1, 0x90, 60, 80, 3, 0xFF, 0x2F, 0});
+    const auto track = *MidiFileReader::from_bytes(bytes).begin();
+    CHECK(track.for_each(&Event::tick) == 3u);
 }

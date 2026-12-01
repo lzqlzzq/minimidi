@@ -60,7 +60,7 @@ TEST_CASE("MidiFileWriter scoped track writing and streaming round-trip", "[writ
         eots.push_back(*eot);
         total_events += events.size();
 
-        if (track.track_index() == 0) {
+        if (eots.size() == 1) {
             REQUIRE(events.size() == 4);
             CHECK(std::get<Meta>(events[0].body).tempo_mspq() == 500000u);
             CHECK(
@@ -74,7 +74,8 @@ TEST_CASE("MidiFileWriter scoped track writing and streaming round-trip", "[writ
             CHECK(std::get<ChannelMessage>(events[2].body) == ChannelMessage{0, NoteOn{60, 100}});
             CHECK(events[3].tick == 360);
             CHECK(
-                std::get<PitchBend>(std::get<ChannelMessage>(events[3].body).body).value() == 2048
+                std::get<ChannelMessage>(events[3].body).body.get_if<PitchBend>().value().value()
+                == 2048
             );
             CHECK(std::get<SysEx>(events[7].body).kind == 0xF0u);
             CHECK(std::get<SysEx>(events[8].body).kind == 0xF7u);
@@ -258,5 +259,60 @@ TEST_CASE(
         CHECK_THROWS_AS(bad_writer.write_file(tmp_dir), std::filesystem::filesystem_error);
 
         std::filesystem::remove_all(tmp_dir);
+    }
+}
+
+TEST_CASE("Active writer rejects moves in either direction", "[writer][active-move]") {
+    MidiFileWriter active(1, 480);
+    MidiFileWriter idle(1, 960);
+    active.write_track([&](MidiTrackWriter& track) {
+        REQUIRE_THROWS_AS(MidiFileWriter(std::move(active)), std::invalid_argument);
+        REQUIRE_THROWS_AS(idle = std::move(active), std::invalid_argument);
+        REQUIRE_THROWS_AS(active = std::move(idle), std::invalid_argument);
+        track.write(0, ChannelMessage{0, NoteOn{60, 80}});
+    });
+    const auto active_bytes = active.finish();
+    const auto idle_bytes   = idle.finish();
+    CHECK(MidiFileReader::from_bytes(active_bytes).header() == Header{1, 1, TpqDivision{480}});
+    CHECK(MidiFileReader::from_bytes(idle_bytes).header() == Header{1, 0, TpqDivision{960}});
+}
+
+TEST_CASE("Active writer rejects re-entry with invalid_argument", "[writer][reentry]") {
+    MidiFileWriter writer(1, 480);
+    writer.write_track([&](MidiTrackWriter&) {
+        CHECK_THROWS_AS(writer.write_track([](MidiTrackWriter&) {}), std::invalid_argument);
+        CHECK_THROWS_AS((void)writer.finish(), std::invalid_argument);
+    });
+    const auto bytes = writer.finish();
+    CHECK(MidiFileReader::from_bytes(bytes).header().track_count == 1);
+}
+
+TEST_CASE("Checked export rejects invalid SMPTE frame codes", "[writer][smpte-code]") {
+    const Division division = SmpteDivision{-1, 40};
+    CHECK_THROWS_AS(MidiFileWriter(1, division), std::invalid_argument);
+    const MidiFile file{1, division, {}};
+    const auto     raw = file.to_bytes_raw();
+    CHECK(MidiFileReader::from_bytes(raw).header().division == division);
+}
+
+TEST_CASE("Checked export validates fixed Meta payloads", "[writer][fixed-meta]") {
+    const std::array<std::uint8_t, 3> zero_tempo{};
+    const std::array<std::uint8_t, 4> invalid_time_signature{0, 2, 24, 8};
+    const std::array<std::uint8_t, 2> invalid_key_signature{8, 0};
+    for (const Meta meta :
+         {Meta{0x51, {}},
+          Meta{0x51, zero_tempo},
+          Meta{0x58, invalid_time_signature},
+          Meta{0x59, invalid_key_signature},
+          Meta{0x54, {}}}) {
+        MidiFileWriter writer(1, 480);
+        CHECK_THROWS_AS(
+            writer.write_track([&](MidiTrackWriter& track) { track.write(0, meta); }),
+            std::invalid_argument
+        );
+        MidiFile file;
+        file.tracks.emplace_back().push(0, meta);
+        CHECK_THROWS_AS((void)file.to_bytes(), std::invalid_argument);
+        CHECK(MidiFile::from_bytes(file.to_bytes_raw()) == file);
     }
 }
