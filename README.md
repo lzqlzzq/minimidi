@@ -57,10 +57,9 @@ std::vector<std::uint8_t> build_midi() {
 #include <minimidi/minimidi.hpp>
 
 void roundtrip(const std::filesystem::path& in_path, const std::filesystem::path& out_path) {
-    minimidi::MidiFile file = minimidi::MidiFile::read_file(in_path);
-    file.sort();
-    file.write_file(out_path);      // checked SMF export
-    // file.write_file_raw(out_path); // lossless raw payload replay (preserves >127 data bytes)
+    const auto file = minimidi::MidiFile::read_file(in_path);
+    file.write_file_raw(out_path);  // replays payload bytes as read, including data bytes above 127
+    // file.write_file(out_path);   // validates every message and rejects out-of-range data bytes
 }
 ```
 

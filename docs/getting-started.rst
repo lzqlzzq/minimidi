@@ -4,42 +4,30 @@ Getting Started
 Installation & Integration
 --------------------------
 
-MiniMidi ships as a header-only library. Point your build system to the ``include/`` directory and include ``minimidi/MiniMidi.hpp`` from your translation units.
+MiniMidi ships as a header-only library. Point your build system to the ``include/`` directory and include ``minimidi/minimidi.hpp`` from your translation units.
 
 **Direct include workflow**
 
 1. Clone this repository into your project (e.g. ``external/minimidi``).
 2. Add ``external/minimidi/include`` to your compiler's include search path.
-3. Include the header in your code: ``#include "minimidi/MiniMidi.hpp"``.
+3. Include the header in your code: ``#include "minimidi/minimidi.hpp"``.
 
 **CMake integration**
 
 .. code-block:: cmake
 
    add_subdirectory(minimidi)
-   target_link_libraries(${YOUR_TARGET} PUBLIC minimidi)
+   target_link_libraries(${YOUR_TARGET} PRIVATE minimidi::minimidi)
 
 Examples
 --------
 
-The ``example/`` directory provides four CLI utilities that demonstrate parsing, dumping, writing, and round-tripping serialized MIDI data:
-
-``parsemidi.cpp``  prints a readable interpretation of a MIDI file.
-``dumpmidi.cpp``   writes the MIDI dump to a text file.
-``writemidi.cpp``  builds a MIDI file from constructed messages.
-``redumpmidi.cpp`` parses a MIDI file and re-serializes it byte-for-byte.
-
-Build the samples with:
-
-.. code-block:: bash
-
-   cmake -S . -B build -DBUILD_EXAMPLES=ON
-   cmake --build build
+See the quick-start examples in the repository README.
 
 Documentation Build
 -------------------
 
-The docs rely on `Sphinx <https://www.sphinx-doc.org/>`_, `Furo <https://github.com/pradyunsg/furo>`_, and `Breathe <https://github.com/breathe-doc/breathe>`_. Doxygen is used to transform the inline comments in ``MiniMidi.hpp`` into machine-readable XML consumed by Breathe.
+The docs rely on `Sphinx <https://www.sphinx-doc.org/>`_, `Furo <https://github.com/pradyunsg/furo>`_, and `Breathe <https://github.com/breathe-doc/breathe>`_. Doxygen is used to transform the inline comments in ``minimidi.hpp`` into machine-readable XML consumed by Breathe.
 
 Build locally with:
 
