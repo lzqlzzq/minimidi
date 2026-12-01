@@ -52,9 +52,22 @@ void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
     } catch (const std::bad_alloc&) { return nullptr; }
 }
 
-void operator delete(void* memory, const std::nothrow_t&) noexcept { std::free(memory); }
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+// Prevent GCC from inlining std::free into callers of ::operator new while leaving the larger
+// ::operator new out-of-line, which triggers a false -Werror=mismatched-new-delete under -O2.
+#if defined(__GNUC__) && !defined(__clang__)
+#define MINIMIDI_TEST_NOINLINE [[gnu::noinline]]
+#else
+#define MINIMIDI_TEST_NOINLINE
+#endif
+
+MINIMIDI_TEST_NOINLINE void operator delete(void* memory, const std::nothrow_t&) noexcept {
+    std::free(memory);
+}
+MINIMIDI_TEST_NOINLINE void operator delete(void* memory) noexcept { std::free(memory); }
+MINIMIDI_TEST_NOINLINE void operator delete(void* memory, std::size_t) noexcept {
+    std::free(memory);
+}
+#undef MINIMIDI_TEST_NOINLINE
 // NOLINTEND(cppcoreguidelines-owning-memory)
 
 namespace {
