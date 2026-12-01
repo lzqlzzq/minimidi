@@ -2,6 +2,8 @@
 
 `minimidi` is a standalone, zero-dependency C++20 Standard MIDI File (SMF 1.0) wire library shipped as one stdlib-only header: `include/minimidi/minimidi.hpp`. Keep code, comments, logs, and documentation in English.
 
+Read the [code style](docs/style.md) before writing or changing code.
+
 ## Architecture & invariants
 
 - **Single zero-dependency header (`include/minimidi/minimidi.hpp`)**:
