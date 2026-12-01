@@ -7,35 +7,43 @@ Rules for `include/minimidi/` and its tests, examples and benchmarks. `.clang-fo
 Every fact about a channel message kind, meta type or file format is written once, in one row of an X-macro table, so that adding a kind is one new row:
 
 ```cpp
-// name, status byte, data fields (their count is the data length)
-#define MIDI_CHANNEL_MESSAGES(X)                     \
-    X(NoteOff,              0x80, pitch, velocity)   \
-    X(NoteOn,               0x90, pitch, velocity)   \
-    X(PolyphonicAfterTouch, 0xA0, pitch, pressure)   \
-    X(ControlChange,        0xB0, controller, value) \
-    X(ProgramChange,        0xC0, program)           \
-    X(ChannelAfterTouch,    0xD0, pressure)          \
-    X(PitchBend,            0xE0, lsb, msb)
+// name, status byte, data length, first field, second field, second default (empty for 1-byte)
+#define MIDI_CHANNEL_MESSAGES(X)                               \
+    X(NoteOff,              0x80, 2, pitch,      velocity, 0)  \
+    X(NoteOn,               0x90, 2, pitch,      velocity, 0)  \
+    X(PolyphonicAfterTouch, 0xA0, 2, pitch,      pressure, 0)  \
+    X(ControlChange,        0xB0, 2, controller, value,    0)  \
+    X(ProgramChange,        0xC0, 1, program,    ,          )  \
+    X(ChannelAfterTouch,    0xD0, 1, pressure,   ,          )  \
+    X(PitchBend,            0xE0, 2, lsb,        msb,      64)
 
 enum class MessageType : std::uint8_t {
-#define MIDI_ENUMERATOR(name, ...) name,
-    MIDI_CHANNEL_MESSAGES(MIDI_ENUMERATOR)
-#undef MIDI_ENUMERATOR
+#define MIDI_MESSAGE_ENUM(name, status, n, first, second, second_default) name,
+    MIDI_CHANNEL_MESSAGES(MIDI_MESSAGE_ENUM)
+#undef MIDI_MESSAGE_ENUM
 };
 
-inline constexpr std::array MESSAGE_INFO{
-#define MIDI_INFO(name, status, ...) MessageInfo{#name, status, #__VA_ARGS__},
-    MIDI_CHANNEL_MESSAGES(MIDI_INFO)
-#undef MIDI_INFO
-};
+#define MIDI_DATA_FIELDS_1(first, second, second_default) std::uint8_t first = 0;
+#define MIDI_DATA_FIELDS_2(first, second, second_default) \
+    std::uint8_t first  = 0;                              \
+    std::uint8_t second = second_default;
 
-#define MIDI_STRUCT(name, status, ...)                         \
-    struct name {                                              \
-        static constexpr MessageType TYPE = MessageType::name; \
-        std::uint8_t __VA_ARGS__;                              \
+#define MIDI_STRUCT(name, status, n, first, second, second_default) \
+    struct name {                                                   \
+        static constexpr MessageType TYPE = MessageType::name;      \
+        MIDI_DATA_FIELDS_##n(first, second, second_default)         \
+        MIDI_EXTRAS_##name                                          \
+        bool operator==(const name&) const = default;               \
     };
 MIDI_CHANNEL_MESSAGES(MIDI_STRUCT)
 #undef MIDI_STRUCT
+
+inline constexpr std::array MESSAGE_INFO{
+#define MIDI_INFO(name, status, n, first, second, second_default) \
+    MessageInfo{#name, status, #first, #second},
+    MIDI_CHANNEL_MESSAGES(MIDI_INFO)
+#undef MIDI_INFO
+};
 ```
 
 - The table takes the row macro as its argument, its rows are aligned into columns, and a comment above it names the columns. A row macro is defined at its use and `#undef`ed on the next line; one used in several places is defined next to its table.
@@ -111,8 +119,8 @@ Comments are written for a reader of the source, human or agent; whether a tool 
  *
  * Notes
  * -----
- * All checks run before the first byte is appended, so a throw leaves the
- * track unchanged.
+ * All validation checks run before the first byte is appended, so a
+ * validation throw leaves the track unchanged.
  */
 void write(std::uint64_t delta, ChannelMessage msg);
 ```
