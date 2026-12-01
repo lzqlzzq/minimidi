@@ -62,12 +62,6 @@ int main(int argc, char** argv) {
         for (const auto& track : file.tracks) { sink ^= static_cast<std::uint64_t>(track.size()); }
     });
 
-    const auto   dom      = minimidi::MidiFile::from_bytes(bytes);
-    const double write_ms = measure_ms(3, 20, [&] {
-        const auto out = dom.to_bytes();
-        sink ^= static_cast<std::uint64_t>(out.size());
-    });
-
     const double mevs = static_cast<double>(event_count) / 1.0e6;
     std::printf(
         "File: %s (%.2f KiB, %zu events)\n",
@@ -86,9 +80,6 @@ int main(int argc, char** argv) {
         dom_ms,
         mb / (dom_ms / 1000.0),
         mevs / (dom_ms / 1000.0)
-    );
-    std::printf(
-        "  checked MidiFile::to_bytes: %6.3f ms (%7.1f MiB/s)\n", write_ms, mb / (write_ms / 1000.0)
     );
     return (sink == 0xFFFFFFFFFFFFFFFFull) ? 1 : 0;
 }

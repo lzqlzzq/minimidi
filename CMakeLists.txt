@@ -72,6 +72,6 @@ if(MINIMIDI_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-if(MINIMIDI_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
+if(MINIMIDI_BUILD_BENCHMARKS)
     add_subdirectory(bench)
 endif()
