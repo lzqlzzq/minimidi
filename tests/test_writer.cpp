@@ -30,11 +30,11 @@ TEST_CASE("MidiFileWriter scoped track writing and streaming round-trip", "[writ
     writer.write_track(
         [](MidiTrackWriter& w) {
             w.write(0, ChannelMessage{0, ProgramChange{1}});
-            w.write(0, ChannelMessage{0, ControlChange{64, 127}});
+            w.write(0, ChannelMessage{0, ControlChange{.controller = 64, .value = 127}});
             w.write(120, ChannelMessage{0, NoteOn{60, 100}});
             w.write(240, ChannelMessage{0, PitchBend::from_value(2048)});
-            w.write(120, ChannelMessage{0, PolyPressure{60, 42}});
-            w.write(0, ChannelMessage{0, ChannelPressure{55}});
+            w.write(120, ChannelMessage{0, PolyphonicAfterTouch{60, 42}});
+            w.write(0, ChannelMessage{0, ChannelAfterTouch{55}});
             w.write(0, ChannelMessage{0, NoteOff{60, 0}});
             const std::array<std::uint8_t, 3> sx{0x7E, 0x7F, 0xF7};
             w.write(10, SysEx{0xF0, sx});

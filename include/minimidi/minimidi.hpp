@@ -25,6 +25,36 @@
 
 namespace minimidi {
 
+// clang-format off
+// name, wire value
+#define MIDI_FORMATS(X) \
+    X(SingleTrack, 0)   \
+    X(MultiTrack,  1)   \
+    X(MultiSong,   2)
+// clang-format on
+
+namespace detail {
+
+enum class MidiFormat : std::uint16_t {
+#define MIDI_FORMAT_ENUM(name, wire) name = wire,
+    MIDI_FORMATS(MIDI_FORMAT_ENUM)
+#undef MIDI_FORMAT_ENUM
+};
+
+inline constexpr std::array FORMAT_VALUES{
+#define MIDI_FORMAT_VALUE(name, wire) std::uint16_t{wire},
+    MIDI_FORMATS(MIDI_FORMAT_VALUE)
+#undef MIDI_FORMAT_VALUE
+};
+
+#undef MIDI_FORMATS
+
+[[nodiscard]] constexpr bool is_valid_format(std::uint32_t format) noexcept {
+    return std::ranges::find(FORMAT_VALUES, format) != FORMAT_VALUES.end();
+}
+
+}   // namespace detail
+
 /// Read-only view over raw Standard MIDI File (SMF) bytes.
 using ByteSpan = std::span<const std::uint8_t>;
 
@@ -47,24 +77,41 @@ using Division = std::variant<TpqDivision, SmpteDivision>;
 
 /// Parsed Standard MIDI File MThd header.
 struct Header {
-    std::uint16_t format                          = 1;   ///< SMF Format 0, 1, or 2.
+    std::uint16_t format
+        = static_cast<std::uint16_t>(detail::MidiFormat::MultiTrack);   ///< SMF Format 0, 1, or 2.
     std::uint16_t track_count                     = 0;   ///< Declared MTrk count in MThd.
     Division      division                        = TpqDivision{960};
     bool          operator==(const Header&) const = default;
 };
 
+// clang-format off
+// name, wire value
+#define MIDI_META_TYPES(X)         \
+    X(SequenceNumber,        0x00) \
+    X(Text,                  0x01) \
+    X(CopyrightNotice,       0x02) \
+    X(TrackName,             0x03) \
+    X(InstrumentName,        0x04) \
+    X(Lyric,                 0x05) \
+    X(Marker,                0x06) \
+    X(CuePoint,              0x07) \
+    X(MidiChannelPrefix,     0x20) \
+    X(EndOfTrack,            0x2F) \
+    X(SetTempo,              0x51) \
+    X(SmpteOffset,           0x54) \
+    X(TimeSignature,         0x58) \
+    X(KeySignature,          0x59) \
+    X(SequencerSpecificMeta, 0x7F)
+// clang-format on
+
 /// Well-known SMF Meta event type bytes (status 0xFF).
 enum class MetaType : std::uint8_t {
-    Text          = 0x01,
-    TrackName     = 0x03,
-    Lyric         = 0x05,
-    Marker        = 0x06,
-    EndOfTrack    = 0x2F,
-    SetTempo      = 0x51,
-    SmpteOffset   = 0x54,
-    TimeSignature = 0x58,
-    KeySignature  = 0x59
+#define MIDI_META_ENUM(name, wire) name = wire,
+    MIDI_META_TYPES(MIDI_META_ENUM)
+#undef MIDI_META_ENUM
 };
+
+#undef MIDI_META_TYPES
 
 /// Decoded payload of a TimeSignature Meta event (0xFF 0x58).
 struct TimeSignatureData {
@@ -82,106 +129,151 @@ struct KeySignatureData {
     bool        operator==(const KeySignatureData&) const = default;
 };
 
+// clang-format off
+// name, status byte, data fields (their count is the data length)
+#define MIDI_CHANNEL_MESSAGES(X)                     \
+    X(NoteOff,              0x80, pitch, velocity)   \
+    X(NoteOn,               0x90, pitch, velocity)   \
+    X(PolyphonicAfterTouch, 0xA0, pitch, pressure)   \
+    X(ControlChange,        0xB0, controller, value) \
+    X(ProgramChange,        0xC0, program)           \
+    X(ChannelAfterTouch,    0xD0, pressure)          \
+    X(PitchBend,            0xE0, lsb, msb)
+// clang-format on
+
+enum class MessageType : std::uint8_t {
+#define MIDI_MESSAGE_ENUM(name, ...) name,
+    MIDI_CHANNEL_MESSAGES(MIDI_MESSAGE_ENUM)
+#undef MIDI_MESSAGE_ENUM
+};
+
 // Fixed-size channel voice payloads (1..2 bytes; preserve raw >127 data bytes verbatim).
 
-struct NoteOff {
-    std::uint8_t pitch                            = 0;
-    std::uint8_t velocity                         = 0;
-    bool         operator==(const NoteOff&) const = default;
-};
+#define MIDI_EXTRAS_NoteOff
+#define MIDI_EXTRAS_NoteOn [[nodiscard]] bool is_note_off() const noexcept;
+#define MIDI_EXTRAS_PolyphonicAfterTouch
+#define MIDI_EXTRAS_ControlChange
+#define MIDI_EXTRAS_ProgramChange
+#define MIDI_EXTRAS_ChannelAfterTouch
+#define MIDI_EXTRAS_PitchBend                              \
+    [[nodiscard]] std::int16_t     value() const noexcept; \
+    [[nodiscard]] static PitchBend from_value(std::int32_t value);
 
-struct NoteOn {
-    std::uint8_t       pitch    = 0;
-    std::uint8_t       velocity = 0;
-    [[nodiscard]] bool is_note_off() const noexcept { return velocity == 0; }
-    bool               operator==(const NoteOn&) const = default;
-};
+#define MIDI_STRUCT(name, status, first, ...)                                           \
+    struct name {                                                                       \
+        static constexpr MessageType TYPE  = MessageType::name;                         \
+        std::uint8_t                 first = 0;                                         \
+        __VA_OPT__(std::uint8_t __VA_ARGS__ = TYPE == MessageType::PitchBend ? 64 : 0;) \
+        MIDI_EXTRAS_##name bool operator==(const name&) const = default;                \
+    };
+MIDI_CHANNEL_MESSAGES(MIDI_STRUCT)
+#undef MIDI_STRUCT
+#undef MIDI_EXTRAS_NoteOff
+#undef MIDI_EXTRAS_NoteOn
+#undef MIDI_EXTRAS_PolyphonicAfterTouch
+#undef MIDI_EXTRAS_ControlChange
+#undef MIDI_EXTRAS_ProgramChange
+#undef MIDI_EXTRAS_ChannelAfterTouch
+#undef MIDI_EXTRAS_PitchBend
 
-struct PolyPressure {
-    std::uint8_t pitch                                 = 0;
-    std::uint8_t pressure                              = 0;
-    bool         operator==(const PolyPressure&) const = default;
-};
+inline bool NoteOn::is_note_off() const noexcept { return velocity == 0; }
 
-struct ControlChange {
-    std::uint8_t number                                 = 0;
-    std::uint8_t value                                  = 0;
-    bool         operator==(const ControlChange&) const = default;
-};
+/// Symmetric 14-bit decode to [-8192, 8191] (masks high bits so raw >127 bytes never UB).
+inline std::int16_t PitchBend::value() const noexcept {
+    const std::int32_t raw
+        = static_cast<std::int32_t>(lsb & 0x7Fu) | (static_cast<std::int32_t>(msb & 0x7Fu) << 7);
+    return static_cast<std::int16_t>(raw - 8192);
+}
 
-struct ProgramChange {
-    std::uint8_t program                                = 0;
-    bool         operator==(const ProgramChange&) const = default;
-};
-
-struct ChannelPressure {
-    std::uint8_t pressure                                 = 0;
-    bool         operator==(const ChannelPressure&) const = default;
-};
-
-/// 14-bit channel pitch bend payload (center 0 == 8192 -> lsb=0, msb=64).
-struct PitchBend {
-    std::uint8_t lsb = 0;
-    std::uint8_t msb = 64;
-
-    /// Symmetric 14-bit decode to [-8192, 8191] (masks high bits so raw >127 bytes never UB).
-    [[nodiscard]] std::int16_t value() const noexcept {
-        const std::int32_t raw = static_cast<std::int32_t>(lsb & 0x7Fu)
-                                 | (static_cast<std::int32_t>(msb & 0x7Fu) << 7);
-        return static_cast<std::int16_t>(raw - 8192);
+/// Checked wide encode from [-8192, 8191]; throws std::invalid_argument out of range.
+inline PitchBend PitchBend::from_value(std::int32_t value) {
+    if (value < -8192 || value > 8191) {
+        throw std::invalid_argument("PitchBend value must be in [-8192, 8191]");
     }
-
-    /// Checked wide encode from [-8192, 8191]; throws std::invalid_argument out of range.
-    [[nodiscard]] static PitchBend from_value(std::int32_t value) {
-        if (value < -8192 || value > 8191) {
-            throw std::invalid_argument("PitchBend value must be in [-8192, 8191]");
-        }
-        const auto encoded = static_cast<std::uint32_t>(value + 8192);
-        return PitchBend{
-            static_cast<std::uint8_t>(encoded & 0x7Fu),
-            static_cast<std::uint8_t>((encoded >> 7) & 0x7Fu),
-        };
-    }
-
-    bool operator==(const PitchBend&) const = default;
-};
+    const auto encoded = static_cast<std::uint32_t>(value + 8192);
+    return PitchBend{
+        static_cast<std::uint8_t>(encoded & 0x7Fu),
+        static_cast<std::uint8_t>((encoded >> 7) & 0x7Fu),
+    };
+}
 
 namespace detail {
+
+struct MessageInfo {
+    std::string_view name;
+    std::uint8_t     status;
+    std::string_view first;
+    std::string_view second;
+
+    constexpr MessageInfo(std::string_view name, std::uint8_t status, std::string_view fields) :
+        name(name), status(status), first(fields.substr(0, fields.find(','))),
+        second(
+            first.size() == fields.size() ?
+                std::string_view{} :
+                fields.substr(fields.find_first_not_of(' ', first.size() + 1))
+        ) {}
+
+    [[nodiscard]] constexpr std::size_t data_bytes() const noexcept {
+        return second.empty() ? 1u : 2u;
+    }
+};
+
+inline constexpr std::array MESSAGE_INFO{
+#define MIDI_INFO(name, status, ...) MessageInfo{#name, status, #__VA_ARGS__},
+    MIDI_CHANNEL_MESSAGES(MIDI_INFO)
+#undef MIDI_INFO
+};
+
+static_assert([] {
+    if (MESSAGE_INFO.size() != 7u) { return false; }
+    for (std::size_t i = 0; i < MESSAGE_INFO.size(); ++i) {
+        if (MESSAGE_INFO[i].status != 0x80u + 0x10u * i) { return false; }
+    }
+    return true;
+}());
+
+template<MessageType>
+struct ChannelPayloadType;
+
+#define MIDI_PAYLOAD_TYPE(name, ...)               \
+    template<>                                     \
+    struct ChannelPayloadType<MessageType::name> { \
+        using Type = name;                         \
+    };
+MIDI_CHANNEL_MESSAGES(MIDI_PAYLOAD_TYPE)
+#undef MIDI_PAYLOAD_TYPE
+#undef MIDI_CHANNEL_MESSAGES
+
+template<typename T>
+concept ChannelPayload = std::same_as<T, typename ChannelPayloadType<T::TYPE>::Type>;
+
 struct ChannelWire;
-}
+
+}   // namespace detail
 
 /// A tagged channel voice payload. Typed queries return copies and retain raw data bytes.
 class ChannelBody {
 public:
     constexpr ChannelBody() noexcept = default;
+
     // Preserve typed payload conversion in ChannelMessage aggregate initialization.
-    // NOLINTBEGIN(google-explicit-constructor)
-    constexpr ChannelBody(NoteOff value) noexcept :
-        ChannelBody(Kind::NoteOff, value.pitch, value.velocity) {}
-    constexpr ChannelBody(NoteOn value) noexcept :
-        ChannelBody(Kind::NoteOn, value.pitch, value.velocity) {}
-    constexpr ChannelBody(PolyPressure value) noexcept :
-        ChannelBody(Kind::PolyPressure, value.pitch, value.pressure) {}
-    constexpr ChannelBody(ControlChange value) noexcept :
-        ChannelBody(Kind::ControlChange, value.number, value.value) {}
-    constexpr ChannelBody(ProgramChange value) noexcept :
-        ChannelBody(Kind::ProgramChange, value.program) {}
-    constexpr ChannelBody(ChannelPressure value) noexcept :
-        ChannelBody(Kind::ChannelPressure, value.pressure) {}
-    constexpr ChannelBody(PitchBend value) noexcept :
-        ChannelBody(Kind::PitchBend, value.lsb, value.msb) {}
+    template<detail::ChannelPayload T>
+    constexpr ChannelBody(T value) noexcept :   // NOLINT(google-explicit-constructor)
+        type_(T::TYPE) {
+        if constexpr (detail::MESSAGE_INFO[static_cast<std::size_t>(T::TYPE)].data_bytes() == 1) {
+            const auto [first] = value;
+            data0_             = first;
+        } else {
+            const auto [first, second] = value;
+            data0_                     = first;
+            data1_                     = second;
+        }
+    }
 
-    // NOLINTEND(google-explicit-constructor)
-
-    template<typename T>
-        requires(
-            std::same_as<T, NoteOff> || std::same_as<T, NoteOn> || std::same_as<T, PolyPressure>
-            || std::same_as<T, ControlChange> || std::same_as<T, ProgramChange>
-            || std::same_as<T, ChannelPressure> || std::same_as<T, PitchBend>
-        )
+    template<detail::ChannelPayload T>
     [[nodiscard]] constexpr std::optional<T> get_if() const noexcept {
-        if (kind_ != ChannelBody(T{}).kind_) { return std::nullopt; }
-        if constexpr (std::same_as<T, ProgramChange> || std::same_as<T, ChannelPressure>) {
+        if (type_ != T::TYPE) { return std::nullopt; }
+        if constexpr (detail::MESSAGE_INFO[static_cast<std::size_t>(T::TYPE)].data_bytes() == 1) {
             return T{data0_};
         } else {
             return T{data0_, data1_};
@@ -194,20 +286,10 @@ private:
     friend struct detail::ChannelWire;
     friend struct ChannelMessage;
 
-    enum class Kind : std::uint8_t {
-        NoteOff         = 0x80,
-        NoteOn          = 0x90,
-        PolyPressure    = 0xA0,
-        ControlChange   = 0xB0,
-        ProgramChange   = 0xC0,
-        ChannelPressure = 0xD0,
-        PitchBend       = 0xE0,
-    };
+    constexpr ChannelBody(MessageType type, std::uint8_t first, std::uint8_t second) noexcept :
+        type_(type), data0_(first), data1_(second) {}
 
-    constexpr ChannelBody(Kind kind, std::uint8_t first, std::uint8_t second = 0) noexcept :
-        kind_(kind), data0_(first), data1_(second) {}
-
-    Kind         kind_  = Kind::NoteOff;
+    MessageType  type_  = MessageType::NoteOff;
     std::uint8_t data0_ = 0;
     std::uint8_t data1_ = 0;
 };
@@ -219,7 +301,7 @@ struct ChannelMessage {
 
     /// MIDI 1.0 note-off predicate: NoteOff, or NoteOn with velocity == 0.
     [[nodiscard]] bool is_note_off() const noexcept {
-        if (body.kind_ == ChannelBody::Kind::NoteOff) { return true; }
+        if (body.type_ == MessageType::NoteOff) { return true; }
         const auto note_on = body.get_if<NoteOn>();
         return note_on && note_on->is_note_off();
     }
@@ -413,9 +495,14 @@ enum class Encoding { Checked, Raw };
     );
 }
 
-inline void check_data_byte(std::uint8_t value, const char* field) {
+inline void check_data_byte(std::uint8_t value, const MessageInfo& info, std::string_view field) {
     if (value > kMaxDataByte) {
-        throw std::invalid_argument(std::string("MIDI 7-bit data byte out of range: ") + field);
+        throw std::invalid_argument(
+            std::string("MIDI 7-bit data byte out of range: ")
+                .append(info.name)
+                .append(".")
+                .append(field)
+        );
     }
 }
 
@@ -432,29 +519,19 @@ inline void check_data_byte(std::uint8_t value, const char* field) {
 }
 
 struct ChannelWire {
-    struct Fields {
-        const char* first;
-        const char* second;
-    };
+    static constexpr MessageType type(std::uint8_t status) noexcept {
+        return static_cast<MessageType>((status - MESSAGE_INFO.front().status) >> 4);
+    }
 
-    static constexpr std::array<Fields, 7> kFields{{
-        {"NoteOff.pitch", "NoteOff.velocity"},
-        {"NoteOn.pitch", "NoteOn.velocity"},
-        {"PolyPressure.pitch", "PolyPressure.pressure"},
-        {"ControlChange.number", "ControlChange.value"},
-        {"ProgramChange.program", nullptr},
-        {"ChannelPressure.pressure", nullptr},
-        {"PitchBend.lsb", "PitchBend.msb"},
-    }};
-
-    static constexpr const Fields& fields(std::uint8_t status) noexcept {
-        return kFields[(status >> 4) - 8u];
+    static constexpr const MessageInfo& fields(std::uint8_t status) noexcept {
+        return MESSAGE_INFO[static_cast<std::size_t>(type(status))];
     }
 
     static ChannelMessage decode(std::uint8_t status, const std::uint8_t* data) noexcept {
-        const auto kind   = static_cast<ChannelBody::Kind>(status & 0xF0u);
-        const auto second = fields(status).second == nullptr ? std::uint8_t{0} : data[1];
-        return {static_cast<std::uint8_t>(status & 0x0Fu), ChannelBody(kind, data[0], second)};
+        const auto second = fields(status).data_bytes() == 1 ? std::uint8_t{0} : data[1];
+        return {
+            static_cast<std::uint8_t>(status & 0x0Fu), ChannelBody(type(status), data[0], second)
+        };
     }
 
     static void append(
@@ -467,17 +544,16 @@ struct ChannelWire {
         if (msg.channel > kMaxChannel) {
             throw std::invalid_argument("MIDI channel must be in [0, 15]");
         }
-        const auto status
-            = static_cast<std::uint8_t>(static_cast<std::uint8_t>(msg.body.kind_) | msg.channel);
-        const auto& [first, second] = fields(status);
+        const auto& info       = MESSAGE_INFO[static_cast<std::size_t>(msg.body.type_)];
+        const bool  has_second = info.data_bytes() == 2;
         if (encoding == Encoding::Checked) {
-            check_data_byte(msg.body.data0_, first);
-            if (second != nullptr) { check_data_byte(msg.body.data1_, second); }
+            check_data_byte(msg.body.data0_, info, info.first);
+            if (has_second) { check_data_byte(msg.body.data1_, info, info.second); }
         }
         append_vlq(out, static_cast<std::uint32_t>(delta));
-        out.push_back(status);
+        out.push_back(static_cast<std::uint8_t>(info.status | msg.channel));
         out.push_back(msg.body.data0_);
-        if (second != nullptr) { out.push_back(msg.body.data1_); }
+        if (has_second) { out.push_back(msg.body.data1_); }
     }
 };
 
@@ -768,8 +844,7 @@ public:
 
             EventBody body;
             if (status < 0xF0u) {
-                const std::size_t width
-                    = detail::ChannelWire::fields(status).second == nullptr ? 1u : 2u;
+                const std::size_t width = detail::ChannelWire::fields(status).data_bytes();
                 if (static_cast<std::size_t>(end - ptr) < width) {
                     throw ParseError(
                         width == 1u ? "Truncated 1-byte channel message" :
@@ -924,11 +999,12 @@ public:
         const std::uint16_t track_count = detail::read_be16(bytes.data() + 10);
         const std::uint16_t div_raw     = detail::read_be16(bytes.data() + 12);
 
-        if (format > 2u) {
+        if (!detail::is_valid_format(format)) {
             throw ParseError("Unsupported SMF format: " + std::to_string(format), 8, 0, 0);
         }
 
-        if (format == 0u && track_count > 1u) {
+        if (format == static_cast<std::uint16_t>(detail::MidiFormat::SingleTrack)
+            && track_count > 1u) {
             throw ParseError("SMF Format 0 allows at most 1 track", 10, 0, 0);
         }
 
@@ -1081,7 +1157,8 @@ public:
         if (writing_track_) {
             throw std::invalid_argument("Nested MidiFileWriter::write_track call is not allowed");
         }
-        if (format_ == 0u && track_count_ >= 1u) {
+        if (format_ == static_cast<std::uint16_t>(detail::MidiFormat::SingleTrack)
+            && track_count_ >= 1u) {
             throw std::invalid_argument("SMF Format 0 allows at most 1 track");
         }
         if (track_count_ == detail::kMaxTracks) {
@@ -1150,7 +1227,9 @@ private:
 
     MidiFileWriter(std::uint32_t format, Division division, detail::Encoding encoding) :
         encoding_(encoding) {
-        if (format > 2u) { throw std::invalid_argument("SMF format must be 0, 1, or 2"); }
+        if (!detail::is_valid_format(format)) {
+            throw std::invalid_argument("SMF format must be 0, 1, or 2");
+        }
         const std::uint16_t div_raw = detail::encode_division(division, encoding);
         format_                     = static_cast<std::uint16_t>(format);
 
@@ -1166,7 +1245,7 @@ private:
     }
 
     std::vector<std::uint8_t> buf_;
-    std::uint16_t             format_        = 1;
+    std::uint16_t             format_ = static_cast<std::uint16_t>(detail::MidiFormat::MultiTrack);
     std::uint16_t             track_count_   = 0;
     detail::Encoding          encoding_      = detail::Encoding::Checked;
     bool                      finished_      = false;
@@ -1417,7 +1496,7 @@ private:
 /// Materialized lossless Standard MIDI File document built directly over MidiFileReader and
 /// MidiFileWriter. `tracks.size()` is the sole track-count authority.
 struct MidiFile {
-    std::uint16_t          format   = 1;
+    std::uint16_t          format   = static_cast<std::uint16_t>(detail::MidiFormat::MultiTrack);
     Division               division = TpqDivision{960};
     std::vector<MidiTrack> tracks;
 

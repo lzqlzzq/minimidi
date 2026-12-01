@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <type_traits>
@@ -8,6 +9,34 @@
 #include <minimidi/minimidi.hpp>
 
 using namespace minimidi;
+
+namespace {
+
+struct NoteOnLookalike {
+    static constexpr MessageType TYPE = MessageType::NoteOn;
+    std::uint8_t                 pitch;
+    std::uint8_t                 velocity;
+};
+
+template<typename T>
+concept CanGetChannelPayload = requires(ChannelBody body) { body.get_if<T>(); };
+
+static_assert(!std::is_constructible_v<ChannelBody, NoteOnLookalike>);
+static_assert(!CanGetChannelPayload<NoteOnLookalike>);
+static_assert(NoteOn::TYPE == MessageType::NoteOn);
+static_assert(ChannelMessage{0, NoteOn{60, 100}}.body.get_if<NoteOn>() == NoteOn{60, 100});
+static_assert(ControlChange{.controller = 64, .value = 127} == ControlChange{64, 127});
+static_assert(PitchBend{}.msb == 64);
+static_assert(PitchBend{} == PitchBend{0, 64});
+
+static_assert(static_cast<std::uint8_t>(MetaType::SequenceNumber) == 0x00);
+static_assert(static_cast<std::uint8_t>(MetaType::CopyrightNotice) == 0x02);
+static_assert(static_cast<std::uint8_t>(MetaType::InstrumentName) == 0x04);
+static_assert(static_cast<std::uint8_t>(MetaType::CuePoint) == 0x07);
+static_assert(static_cast<std::uint8_t>(MetaType::MidiChannelPrefix) == 0x20);
+static_assert(static_cast<std::uint8_t>(MetaType::SequencerSpecificMeta) == 0x7F);
+
+}   // namespace
 
 TEST_CASE("ChannelMessage note-off predicate", "[wire]") {
     CHECK(NoteOn{60, 0}.is_note_off());
@@ -19,8 +48,8 @@ TEST_CASE("ChannelMessage note-off predicate", "[wire]") {
     CHECK_FALSE(ChannelMessage{0, NoteOn{60, 80}}.is_note_off());
     CHECK_FALSE(ChannelMessage{0, ControlChange{64, 0}}.is_note_off());
     CHECK_FALSE(ChannelMessage{0, ProgramChange{1}}.is_note_off());
-    CHECK_FALSE(ChannelMessage{0, PolyPressure{60, 0}}.is_note_off());
-    CHECK_FALSE(ChannelMessage{0, ChannelPressure{0}}.is_note_off());
+    CHECK_FALSE(ChannelMessage{0, PolyphonicAfterTouch{60, 0}}.is_note_off());
+    CHECK_FALSE(ChannelMessage{0, ChannelAfterTouch{0}}.is_note_off());
     CHECK_FALSE(ChannelMessage{0, PitchBend{}}.is_note_off());
 }
 
@@ -127,6 +156,13 @@ TEST_CASE("Meta decoders validate types, lengths, and domain bounds", "[wire]") 
 
 TEST_CASE("ChannelBody retains each typed payload", "[wire]") {
     const auto check = []<typename Payload>(Payload payload) {
+        static_assert(std::is_aggregate_v<Payload>);
+        static_assert(std::is_trivially_copyable_v<Payload>);
+        static_assert(std::is_trivially_destructible_v<Payload>);
+        static_assert(
+            sizeof(Payload)
+            == detail::MESSAGE_INFO[static_cast<std::size_t>(Payload::TYPE)].data_bytes()
+        );
         const ChannelMessage message{9, payload};
         CHECK(message.body.get_if<Payload>() == payload);
         if constexpr (!std::same_as<Payload, NoteOn>) {
@@ -135,9 +171,9 @@ TEST_CASE("ChannelBody retains each typed payload", "[wire]") {
     };
     check(NoteOff{60, 127});
     check(NoteOn{60, 0xFF});
-    check(PolyPressure{40, 80});
-    check(ControlChange{64, 0x80});
+    check(PolyphonicAfterTouch{40, 80});
+    check(ControlChange{.controller = 64, .value = 0x80});
     check(ProgramChange{0xFF});
-    check(ChannelPressure{81});
+    check(ChannelAfterTouch{81});
     check(PitchBend{3, 64});
 }
