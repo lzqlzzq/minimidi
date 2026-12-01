@@ -247,8 +247,6 @@ MIDI_CHANNEL_MESSAGES(MIDI_PAYLOAD_TYPE)
 template<typename T>
 concept ChannelPayload = std::same_as<T, typename ChannelPayloadType<T::TYPE>::Type>;
 
-struct ChannelWire;
-
 }   // namespace detail
 
 /// A tagged channel voice payload. Typed queries return copies and retain raw data bytes.
@@ -283,8 +281,8 @@ public:
     constexpr bool operator==(const ChannelBody&) const = default;
 
 private:
-    friend struct detail::ChannelWire;
     friend struct ChannelMessage;
+    friend class MidiTrackReader;
     friend class MidiTrackWriter;
 
     constexpr ChannelBody(MessageType type, std::uint8_t first, std::uint8_t second) noexcept :
@@ -483,23 +481,6 @@ inline void check_data_byte(std::uint8_t value, const MessageInfo& info, std::st
     return power;
 }
 
-struct ChannelWire {
-    static constexpr MessageType type(std::uint8_t status) noexcept {
-        return static_cast<MessageType>((status - MESSAGE_INFO.front().status) >> 4);
-    }
-
-    static constexpr const MessageInfo& fields(std::uint8_t status) noexcept {
-        return MESSAGE_INFO[static_cast<std::size_t>(type(status))];
-    }
-
-    static ChannelMessage decode(std::uint8_t status, const std::uint8_t* data) noexcept {
-        const auto second = fields(status).data_bytes() == 1 ? std::uint8_t{0} : data[1];
-        return {
-            static_cast<std::uint8_t>(status & 0x0Fu), ChannelBody(type(status), data[0], second)
-        };
-    }
-};
-
 // FileGuard owns the C stream. Its explicit close reports buffered write errors.
 // NOLINTBEGIN(cppcoreguidelines-owning-memory)
 struct FileGuard {
@@ -649,143 +630,133 @@ public:
             && std::convertible_to<std::invoke_result_t<Fn&, const Event&>, bool>
         )
     [[nodiscard]] std::optional<std::uint32_t> for_each(Fn&& fn) const {
-        const std::uint8_t*       ptr = raw_bytes_.data();
-        const std::uint8_t* const end = ptr + raw_bytes_.size();
-        const auto file_offset_of     = [this](const std::uint8_t* p) noexcept -> std::size_t {
-            return file_offset_ + static_cast<std::size_t>(p - raw_bytes_.data());
-        };
-
-        std::uint64_t tick           = 0;
-        std::uint8_t  running_status = 0;
-        std::size_t   event_index    = 0;
-
-        const auto read_vlq = [&](const char* what) -> std::uint32_t {
-            std::uint32_t value = 0;
-            for (int i = 0; i < 4; ++i) {
-                if (ptr == end) {
-                    throw ParseError(
-                        std::string("Truncated ") + what + " VLQ",
-                        file_offset_of(ptr),
-                        track_index_,
-                        event_index
-                    );
-                }
-                const std::uint8_t byte = *ptr++;
-                value                   = (value << 7) | static_cast<std::uint32_t>(byte & 0x7Fu);
-                if ((byte & 0x80u) == 0u) { return value; }
-            }
-            throw ParseError(
-                std::string("Over-long ") + what + " VLQ (> 4 bytes)",
-                file_offset_of(ptr - 1),
-                track_index_,
-                event_index
-            );
-        };
-
-        const auto read_payload = [&](const char* length_name, const char* payload_name) {
-            const std::uint32_t length = read_vlq(length_name);
-            if (static_cast<std::size_t>(end - ptr) < length) {
-                throw ParseError(
-                    std::string(payload_name) + " exceeds track chunk",
-                    file_offset_of(ptr),
-                    track_index_,
-                    event_index
-                );
-            }
-            const ByteSpan payload{ptr, length};
-            ptr += length;
-            return payload;
-        };
-
-        while (ptr < end) {
-            const std::uint8_t* const event_start = ptr;
-            const std::uint32_t       delta       = read_vlq("delta");
+        Cursor        cursor(raw_bytes_, file_offset_, track_index_);
+        std::uint64_t tick = 0;
+        while (!cursor.at_end()) {
+            const auto delta = cursor.read_delta_ticks();
             tick += delta;
-
-            if (ptr == end) {
-                throw ParseError(
-                    "Truncated MIDI event after delta",
-                    file_offset_of(ptr),
-                    track_index_,
-                    event_index
-                );
-            }
-
-            std::uint8_t status = *ptr;
-            if ((status & 0x80u) != 0u) {
-                ++ptr;
-                // Keep running status across Meta/SysEx for real-world SMF compatibility.
-                if (status < 0xF0u) { running_status = status; }
-            } else {
-                if (running_status == 0u) {
-                    throw ParseError(
-                        "Data byte encountered without running status",
-                        file_offset_of(ptr),
-                        track_index_,
-                        event_index
-                    );
-                }
-                status = running_status;
-            }
-
-            EventBody body;
-            if (status < 0xF0u) {
-                const std::size_t width = detail::ChannelWire::fields(status).data_bytes();
-                if (static_cast<std::size_t>(end - ptr) < width) {
-                    throw ParseError(
-                        width == 1u ? "Truncated 1-byte channel message" :
-                                      "Truncated 2-byte channel message",
-                        file_offset_of(event_start),
-                        track_index_,
-                        event_index
-                    );
-                }
-                body = detail::ChannelWire::decode(status, ptr);
-                ptr += width;
-            } else if (status == 0xFFu) {
-                if (ptr == end) {
-                    throw ParseError(
-                        "Truncated Meta event type byte",
-                        file_offset_of(ptr),
-                        track_index_,
-                        event_index
-                    );
-                }
-                const std::uint8_t type    = *ptr++;
-                const ByteSpan     payload = read_payload("Meta length", "Meta event payload");
-                if (type == static_cast<std::uint8_t>(MetaType::EndOfTrack)) {
-                    if (!payload.empty()) {
-                        throw ParseError(
-                            "End-of-Track Meta event must have length 0",
-                            file_offset_of(event_start),
-                            track_index_,
-                            event_index
-                        );
-                    }
-                    return delta;
-                }
-                body = Meta{type, payload};
-            } else if (status == 0xF0u || status == 0xF7u) {
-                body = SysEx{status, read_payload("SysEx length", "SysEx payload")};
-            } else {
-                throw ParseError(
-                    "Unknown or unsupported status byte: 0x" + detail::format_hex_byte(status),
-                    file_offset_of(ptr - 1),
-                    track_index_,
-                    event_index
-                );
-            }
-
-            const Event event{tick, body};
-            if (!static_cast<bool>(std::invoke(fn, event))) { return std::nullopt; }
-            ++event_index;
+            const auto event = cursor.read_event(tick);
+            if (!event) { return delta; }
+            if (!static_cast<bool>(std::invoke(fn, *event))) { return std::nullopt; }
+            cursor.advance_event();
         }
-
         return std::nullopt;
     }
 
 private:
     friend class MidiFileReader;
+
+    class Cursor {
+    public:
+        Cursor(ByteSpan bytes, std::size_t file_offset, std::size_t track_index) noexcept :
+            bytes_(bytes), file_offset_(file_offset), track_index_(track_index) {}
+
+        [[nodiscard]] bool at_end() const noexcept { return position_ == bytes_.size(); }
+
+        void advance_event() noexcept { ++event_index_; }
+
+        [[nodiscard]] std::uint32_t read_delta_ticks() {
+            event_start_ = position_;
+            return read_vlq("delta");
+        }
+
+        [[nodiscard]] std::optional<Event> read_event(std::uint64_t tick) {
+            const auto status = read_status();
+            if (status < 0xF0u) { return Event{tick, read_channel(status)}; }
+            if (status == 0xFFu) {
+                const auto type    = read_byte("Truncated Meta event type byte");
+                const auto payload = read_payload("Meta length", "Meta event payload");
+                if (type == static_cast<std::uint8_t>(MetaType::EndOfTrack)) {
+                    if (!payload.empty()) {
+                        fail("End-of-Track Meta event must have length 0", event_start_);
+                    }
+                    return std::nullopt;
+                }
+                return Event{tick, Meta{type, payload}};
+            }
+            if (status == 0xF0u || status == 0xF7u) {
+                return Event{tick, SysEx{status, read_payload("SysEx length", "SysEx payload")}};
+            }
+            fail(
+                "Unknown or unsupported status byte: 0x" + detail::format_hex_byte(status),
+                position_ - 1
+            );
+        }
+
+    private:
+        [[nodiscard]] std::uint32_t read_vlq(const char* what) {
+            std::uint32_t value = 0;
+            for (int i = 0; i < 4; ++i) {
+                if (at_end()) { fail(std::string("Truncated ") + what + " VLQ", position_); }
+                const auto byte = bytes_[position_++];
+                value           = (value << 7) | static_cast<std::uint32_t>(byte & 0x7Fu);
+                if ((byte & 0x80u) == 0u) { return value; }
+            }
+            fail(std::string("Over-long ") + what + " VLQ (> 4 bytes)", position_ - 1);
+        }
+
+        [[nodiscard]] std::uint8_t read_byte(const char* message) {
+            if (at_end()) { fail(message, position_); }
+            return bytes_[position_++];
+        }
+
+        [[nodiscard]] ByteSpan read_payload(const char* length_name, const char* payload_name) {
+            const auto length = read_vlq(length_name);
+            if (length > bytes_.size() - position_) {
+                fail(std::string(payload_name) + " exceeds track chunk", position_);
+            }
+            const auto payload = bytes_.subspan(position_, length);
+            position_ += length;
+            return payload;
+        }
+
+        [[nodiscard]] std::uint8_t read_status() {
+            if (at_end()) { fail("Truncated MIDI event after delta", position_); }
+            const auto status = bytes_[position_];
+            if ((status & 0x80u) != 0u) {
+                ++position_;
+                // Keep running status across Meta/SysEx for real-world SMF compatibility.
+                if (status < 0xF0u) { running_status_ = status; }
+                return status;
+            }
+            if (running_status_ == 0u) {
+                fail("Data byte encountered without running status", position_);
+            }
+            return running_status_;
+        }
+
+        [[nodiscard]] ChannelMessage read_channel(std::uint8_t status) {
+            const auto& info  = detail::MESSAGE_INFO;
+            const auto  index = static_cast<std::size_t>((status - info.front().status) >> 4);
+            const auto  width = info[index].data_bytes();
+            if (width > bytes_.size() - position_) {
+                fail(
+                    width == 1u ? "Truncated 1-byte channel message" :
+                                  "Truncated 2-byte channel message",
+                    event_start_
+                );
+            }
+            const auto first  = bytes_[position_];
+            const auto second = width == 1u ? std::uint8_t{0} : bytes_[position_ + 1];
+            position_ += width;
+            return {
+                static_cast<std::uint8_t>(status & 0x0Fu),
+                ChannelBody(static_cast<MessageType>(index), first, second),
+            };
+        }
+
+        [[noreturn]] void fail(const std::string& message, std::size_t track_offset) const {
+            throw ParseError(message, file_offset_ + track_offset, track_index_, event_index_);
+        }
+
+        ByteSpan     bytes_;
+        std::size_t  file_offset_;
+        std::size_t  track_index_;
+        std::size_t  position_       = 0;
+        std::size_t  event_start_    = 0;
+        std::size_t  event_index_    = 0;
+        std::uint8_t running_status_ = 0;
+    };
 
     MidiTrackReader(std::size_t track_index, ByteSpan raw_bytes, std::size_t file_offset) noexcept :
         track_index_(track_index), raw_bytes_(raw_bytes), file_offset_(file_offset) {}

@@ -404,6 +404,48 @@ TEST_CASE("MidiFileReader rejects malformed SMF inputs with accurate ParseError"
     }
 }
 
+TEST_CASE("MidiTrackReader reports exact errors on a later track and event", "[reader]") {
+    const struct {
+        std::vector<std::uint8_t> bytes;
+        const char*               message;
+        std::size_t               byte_offset;
+    } cases[] = {
+        {{0x80}, "Truncated delta VLQ", 43},
+        {{0x81, 0x81, 0x81, 0x81}, "Over-long delta VLQ (> 4 bytes)", 45},
+        {{0, 0xFF, 0x03, 0x80}, "Truncated Meta length VLQ", 46},
+        {{0, 0xF0, 0x80}, "Truncated SysEx length VLQ", 45},
+        {{0, 0xFF, 0x2F, 1}, "Meta event payload exceeds track chunk", 46},
+        {{0, 0xF7, 2, 1}, "SysEx payload exceeds track chunk", 45},
+        {{0}, "Truncated MIDI event after delta", 43},
+        {{0, 0x3C}, "Data byte encountered without running status", 43},
+        {{0, 0xC0}, "Truncated 1-byte channel message", 42},
+        {{0x81, 0, 0x90, 0x3C}, "Truncated 2-byte channel message", 42},
+        {{0, 0xFF}, "Truncated Meta event type byte", 44},
+        {{0, 0xFF, 0x2F, 1, 0}, "End-of-Track Meta event must have length 0", 42},
+        {{0x81, 0, 0xF4}, "Unknown or unsupported status byte: 0xf4", 44},
+    };
+    for (const auto& [bad_event, message, byte_offset] : cases) {
+        CAPTURE(message);
+        auto bytes = make_header(1, 2, 480);
+        append_chunk(bytes, "MTrk", {0, 0xFF, 0x2F, 0});
+        std::vector<std::uint8_t> body{0, 0xFF, 0x01, 0, 0, 0xFF, 0x03, 0};
+        body.insert(body.end(), bad_event.begin(), bad_event.end());
+        append_chunk(bytes, "MTrk", body);
+
+        auto track = MidiFileReader::from_bytes(bytes).begin();
+        ++track;
+        try {
+            (void)(*track).for_each([](const Event&) { return true; });
+            FAIL("Expected ParseError");
+        } catch (const ParseError& err) {
+            CHECK(std::string(err.what()) == message);
+            CHECK(err.byte_offset == byte_offset);
+            CHECK(err.track_index == 1);
+            CHECK(err.event_index == 2);
+        }
+    }
+}
+
 TEST_CASE("MidiFileReader parses real MIDI fixtures", "[reader]") {
     for (const char* name : {"tiny.mid", "mahler.mid"}) {
         const auto  bytes     = read_fixture(name);
