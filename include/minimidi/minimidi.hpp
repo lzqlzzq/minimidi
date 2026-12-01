@@ -392,18 +392,24 @@ struct ParseError : std::runtime_error {
     std::size_t track_index = 0;
     std::size_t event_index = 0;
 
-    ParseError(const std::string& msg, std::size_t off, std::size_t trk, std::size_t ev) :
-        std::runtime_error(msg), byte_offset(off), track_index(trk), event_index(ev) {}
+    ParseError(
+        const std::string& message,
+        std::size_t        byte_offset,
+        std::size_t        track_index,
+        std::size_t        event_index
+    ) :
+        std::runtime_error(message), byte_offset(byte_offset), track_index(track_index),
+        event_index(event_index) {}
 };
 
 namespace detail {
 
-inline constexpr std::uint64_t kMaxVlq      = 0x10000000ull;   // 2^28 (exclusive upper bound)
-inline constexpr std::uint32_t kMaxTpq      = 32767u;
-inline constexpr std::uint32_t kMaxMspq     = 16777215u;   // 0xFFFFFF
-inline constexpr std::uint16_t kMaxTracks   = 65535u;
-inline constexpr std::uint8_t  kMaxChannel  = 15u;
-inline constexpr std::uint8_t  kMaxDataByte = 127u;
+inline constexpr std::uint64_t MAX_VLQ       = 0x10000000ull;   // 2^28 (exclusive upper bound)
+inline constexpr std::uint32_t MAX_TPQ       = 32767u;
+inline constexpr std::uint32_t MAX_MSPQ      = 16777215u;   // 0xFFFFFF
+inline constexpr std::uint16_t MAX_TRACKS    = 65535u;
+inline constexpr std::uint8_t  MAX_CHANNEL   = 15u;
+inline constexpr std::uint8_t  MAX_DATA_BYTE = 127u;
 
 [[nodiscard]] inline std::uint16_t read_be16(const std::uint8_t* p) noexcept {
     return static_cast<std::uint16_t>(
@@ -417,15 +423,15 @@ inline constexpr std::uint8_t  kMaxDataByte = 127u;
 }
 
 [[nodiscard]] inline std::string format_hex_byte(std::uint8_t byte) {
-    static constexpr char kHex[] = "0123456789abcdef";
+    static constexpr char HEX_DIGITS[] = "0123456789abcdef";
     std::string           out(2, '0');
-    out[0] = kHex[(byte >> 4) & 0x0Fu];
-    out[1] = kHex[byte & 0x0Fu];
+    out[0] = HEX_DIGITS[(byte >> 4) & 0x0Fu];
+    out[1] = HEX_DIGITS[byte & 0x0Fu];
     return out;
 }
 
 inline void check_vlq(std::uint64_t value, const char* label) {
-    if (value >= kMaxVlq) {
+    if (value >= MAX_VLQ) {
         throw std::overflow_error(std::string(label) + " exceeds 28-bit SMF VLQ ceiling (< 2^28)");
     }
 }
@@ -434,7 +440,7 @@ enum class Encoding { Checked, Raw };
 
 [[nodiscard]] inline std::uint16_t encode_division(const Division& division, Encoding encoding) {
     if (const auto* tpq = std::get_if<TpqDivision>(&division)) {
-        if (tpq->ticks_per_quarter == 0u || tpq->ticks_per_quarter > kMaxTpq) {
+        if (tpq->ticks_per_quarter == 0u || tpq->ticks_per_quarter > MAX_TPQ) {
             throw std::invalid_argument("ticks_per_quarter must be in [1, 32767]");
         }
         return tpq->ticks_per_quarter;
@@ -444,8 +450,8 @@ enum class Encoding { Checked, Raw };
         throw std::invalid_argument("SMPTE frames_per_second must be negative (bit 15 set)");
     }
     if (encoding == Encoding::Checked) {
-        constexpr std::array<std::int8_t, 4> kFrameRates{-24, -25, -29, -30};
-        if (std::ranges::find(kFrameRates, smpte.frames_per_second) == kFrameRates.end()) {
+        constexpr std::array<std::int8_t, 4> FRAME_RATES{-24, -25, -29, -30};
+        if (std::ranges::find(FRAME_RATES, smpte.frames_per_second) == FRAME_RATES.end()) {
             throw std::invalid_argument("SMPTE frames_per_second must be -24, -25, -29, or -30");
         }
         if (smpte.ticks_per_frame == 0u) {
@@ -459,7 +465,7 @@ enum class Encoding { Checked, Raw };
 }
 
 inline void check_data_byte(std::uint8_t value, const MessageInfo& info, std::string_view field) {
-    if (value > kMaxDataByte) {
+    if (value > MAX_DATA_BYTE) {
         throw std::invalid_argument(
             std::string("MIDI 7-bit data byte out of range: ")
                 .append(info.name)
@@ -507,8 +513,8 @@ struct FileGuard {
 ) noexcept {
 #ifdef _MSC_VER
     const wchar_t* wmode = (mode[0] == 'w') ? L"wb" : L"rb";
-    std::FILE*     fp    = nullptr;
-    return (_wfopen_s(&fp, path.c_str(), wmode) == 0) ? fp : nullptr;
+    std::FILE*     file  = nullptr;
+    return (_wfopen_s(&file, path.c_str(), wmode) == 0) ? file : nullptr;
 #elif defined(_WIN32)
     const wchar_t* wmode = (mode[0] == 'w') ? L"wb" : L"rb";
     return _wfopen(path.c_str(), wmode);
@@ -520,8 +526,8 @@ struct FileGuard {
 // NOLINTEND(cppcoreguidelines-owning-memory)
 
 [[nodiscard]] inline std::vector<std::uint8_t> read_all_bytes(const std::filesystem::path& path) {
-    std::error_code ec;
-    if (std::filesystem::is_directory(path, ec) && !ec) {
+    std::error_code error;
+    if (std::filesystem::is_directory(path, error) && !error) {
         throw std::filesystem::filesystem_error(
             "Cannot read directory as MIDI file",
             path,
@@ -532,26 +538,26 @@ struct FileGuard {
     errno = 0;
     FileGuard guard(open_file_binary(path, "rb"));
     if (guard.fp == nullptr) {
-        const int err = errno != 0 ? errno : EIO;
+        const int error_code = errno != 0 ? errno : EIO;
         throw std::filesystem::filesystem_error(
             "Failed to open MIDI file for reading",
             path,
-            std::error_code(err, std::generic_category())
+            std::error_code(error_code, std::generic_category())
         );
     }
 
     std::vector<std::uint8_t> out;
-    const auto                file_sz = std::filesystem::file_size(path, ec);
-    if (!ec && file_sz > 0u && file_sz <= out.max_size()) {
-        out.reserve(static_cast<std::size_t>(file_sz));
+    const auto                file_size = std::filesystem::file_size(path, error);
+    if (!error && file_size > 0u && file_size <= out.max_size()) {
+        out.reserve(static_cast<std::size_t>(file_size));
     }
 
-    std::array<std::uint8_t, 65536> buf{};
+    std::array<std::uint8_t, 65536> buffer{};
     for (;;) {
         errno                   = 0;
-        const std::size_t chunk = std::fread(buf.data(), 1, buf.size(), guard.fp);
-        if (chunk > 0u) { out.insert(out.end(), buf.data(), buf.data() + chunk); }
-        if (chunk < buf.size()) {
+        const std::size_t chunk = std::fread(buffer.data(), 1, buffer.size(), guard.fp);
+        if (chunk > 0u) { out.insert(out.end(), buffer.data(), buffer.data() + chunk); }
+        if (chunk < buffer.size()) {
             if (std::feof(guard.fp) != 0) { break; }
             if (std::ferror(guard.fp) != 0) {
 #ifdef EINTR
@@ -560,9 +566,11 @@ struct FileGuard {
                     continue;
                 }
 #endif
-                const int err = errno != 0 ? errno : EIO;
+                const int error_code = errno != 0 ? errno : EIO;
                 throw std::filesystem::filesystem_error(
-                    "Failed to read MIDI file", path, std::error_code(err, std::generic_category())
+                    "Failed to read MIDI file",
+                    path,
+                    std::error_code(error_code, std::generic_category())
                 );
             }
         }
@@ -574,11 +582,11 @@ inline void write_all_bytes(const std::filesystem::path& path, ByteSpan bytes) {
     errno = 0;
     FileGuard guard(open_file_binary(path, "wb"));
     if (guard.fp == nullptr) {
-        const int err = errno != 0 ? errno : EIO;
+        const int error_code = errno != 0 ? errno : EIO;
         throw std::filesystem::filesystem_error(
             "Failed to open MIDI file for writing",
             path,
-            std::error_code(err, std::generic_category())
+            std::error_code(error_code, std::generic_category())
         );
     }
 
@@ -597,17 +605,19 @@ inline void write_all_bytes(const std::filesystem::path& path, ByteSpan bytes) {
             continue;
         }
 #endif
-        const int err = errno != 0 ? errno : EIO;
+        const int error_code = errno != 0 ? errno : EIO;
         throw std::filesystem::filesystem_error(
-            "Failed to write MIDI file", path, std::error_code(err, std::generic_category())
+            "Failed to write MIDI file", path, std::error_code(error_code, std::generic_category())
         );
     }
 
     errno = 0;
     if (guard.close() != 0) {
-        const int err = errno != 0 ? errno : EIO;
+        const int error_code = errno != 0 ? errno : EIO;
         throw std::filesystem::filesystem_error(
-            "Failed to flush/close MIDI file", path, std::error_code(err, std::generic_category())
+            "Failed to flush/close MIDI file",
+            path,
+            std::error_code(error_code, std::generic_category())
         );
     }
 }
@@ -802,19 +812,19 @@ public:
                 if (bytes_.size() - offset_ < 8u) {
                     throw ParseError("Truncated SMF chunk header", offset_, track_index_, 0);
                 }
-                const std::uint8_t* const hdr       = bytes_.data() + offset_;
-                const std::uint32_t       chunk_len = detail::read_be32(hdr + 4);
-                const std::size_t         body_off  = offset_ + 8u;
-                if (static_cast<std::size_t>(chunk_len) > bytes_.size() - body_off) {
+                const std::uint8_t* const header      = bytes_.data() + offset_;
+                const std::uint32_t       chunk_size  = detail::read_be32(header + 4);
+                const std::size_t         body_offset = offset_ + 8u;
+                if (static_cast<std::size_t>(chunk_size) > bytes_.size() - body_offset) {
                     throw ParseError(
                         "SMF chunk length exceeds input size", offset_ + 4u, track_index_, 0
                     );
                 }
 
-                const std::size_t chunk_end = body_off + static_cast<std::size_t>(chunk_len);
-                if (hdr[0] == 'M' && hdr[1] == 'T' && hdr[2] == 'r' && hdr[3] == 'k') {
+                const std::size_t chunk_end = body_offset + static_cast<std::size_t>(chunk_size);
+                if (header[0] == 'M' && header[1] == 'T' && header[2] == 'r' && header[3] == 'k') {
                     current_ = MidiTrackReader(
-                        track_index_, bytes_.subspan(body_off, chunk_len), body_off
+                        track_index_, bytes_.subspan(body_offset, chunk_size), body_offset
                     );
                     next_offset_ = chunk_end;
                     at_end_      = false;
@@ -844,17 +854,17 @@ public:
             throw ParseError("Invalid SMF header magic (expected MThd)", 0, 0, 0);
         }
 
-        const std::uint32_t header_len = detail::read_be32(bytes.data() + 4);
-        if (header_len < 6u) {
+        const std::uint32_t header_size = detail::read_be32(bytes.data() + 4);
+        if (header_size < 6u) {
             throw ParseError("SMF MThd header length is less than 6 bytes", 4, 0, 0);
         }
-        if (static_cast<std::size_t>(header_len) > bytes.size() - 8u) {
+        if (static_cast<std::size_t>(header_size) > bytes.size() - 8u) {
             throw ParseError("SMF MThd header length exceeds input size", 4, 0, 0);
         }
 
-        const std::uint16_t format      = detail::read_be16(bytes.data() + 8);
-        const std::uint16_t track_count = detail::read_be16(bytes.data() + 10);
-        const std::uint16_t div_raw     = detail::read_be16(bytes.data() + 12);
+        const std::uint16_t format       = detail::read_be16(bytes.data() + 8);
+        const std::uint16_t track_count  = detail::read_be16(bytes.data() + 10);
+        const std::uint16_t raw_division = detail::read_be16(bytes.data() + 12);
 
         if (!detail::is_valid_format(format)) {
             throw ParseError("Unsupported SMF format: " + std::to_string(format), 8, 0, 0);
@@ -866,31 +876,31 @@ public:
         }
 
         Division division = TpqDivision{960};
-        if ((div_raw & 0x8000u) == 0u) {
-            if (div_raw == 0u) {
+        if ((raw_division & 0x8000u) == 0u) {
+            if (raw_division == 0u) {
                 throw ParseError("SMF MThd ticks_per_quarter must be non-zero", 12, 0, 0);
             }
-            division = TpqDivision{div_raw};
+            division = TpqDivision{raw_division};
         } else {
             division = SmpteDivision{static_cast<std::int8_t>(bytes[12]), bytes[13]};
         }
 
-        const Header      hdr{format, track_count, division};
-        const std::size_t first_chunk = 8u + static_cast<std::size_t>(header_len);
-        return MidiFileReader(bytes, hdr, first_chunk);
+        const Header      header{format, track_count, division};
+        const std::size_t first_chunk = 8u + static_cast<std::size_t>(header_size);
+        return MidiFileReader(bytes, header, first_chunk);
     }
 
-    [[nodiscard]] const Header&           header() const noexcept { return header_; }
-    [[nodiscard]] Iterator                begin() const { return Iterator(bytes_, first_chunk_); }
+    [[nodiscard]] const Header& header() const noexcept { return header_; }
+    [[nodiscard]] Iterator      begin() const { return Iterator(bytes_, first_chunk_offset_); }
     [[nodiscard]] std::default_sentinel_t end() const noexcept { return std::default_sentinel; }
 
 private:
     MidiFileReader(ByteSpan bytes, Header header, std::size_t first_chunk) noexcept :
-        bytes_(bytes), header_(header), first_chunk_(first_chunk) {}
+        bytes_(bytes), header_(header), first_chunk_offset_(first_chunk) {}
 
-    ByteSpan    bytes_       = {};
-    Header      header_      = {};
-    std::size_t first_chunk_ = 0;
+    ByteSpan    bytes_              = {};
+    Header      header_             = {};
+    std::size_t first_chunk_offset_ = 0;
 };
 
 /// Scoped non-copyable track writer passed into MidiFileWriter::write_track.
@@ -904,7 +914,7 @@ public:
 
     void write(std::uint64_t delta, ChannelMessage msg) {
         detail::check_vlq(delta, "Event delta");
-        if (msg.channel > detail::kMaxChannel) {
+        if (msg.channel > detail::MAX_CHANNEL) {
             throw std::invalid_argument("MIDI channel must be in [0, 15]");
         }
         const auto& info       = detail::MESSAGE_INFO[static_cast<std::size_t>(msg.body.type_)];
@@ -977,7 +987,7 @@ public:
     }
 
     void write_tempo(std::uint64_t delta, std::uint32_t mspq) {
-        if (mspq > detail::kMaxMspq) {
+        if (mspq > detail::MAX_MSPQ) {
             throw std::invalid_argument("SetTempo mspq must be <= 16777215");
         }
         const std::array<std::uint8_t, 3> payload{
@@ -988,21 +998,22 @@ public:
         write(delta, Meta{static_cast<std::uint8_t>(MetaType::SetTempo), ByteSpan{payload}});
     }
 
-    void write_time_signature(std::uint64_t delta, const TimeSignatureData& ts) {
-        const std::uint8_t den_pow = detail::encode_time_sig_denominator(ts.denominator);
+    void write_time_signature(std::uint64_t delta, const TimeSignatureData& time_signature) {
+        const std::uint8_t denominator_power
+            = detail::encode_time_sig_denominator(time_signature.denominator);
         const std::array<std::uint8_t, 4> payload{
-            ts.numerator,
-            den_pow,
-            ts.clocks_per_click,
-            ts.thirty_seconds_per_beat,
+            time_signature.numerator,
+            denominator_power,
+            time_signature.clocks_per_click,
+            time_signature.thirty_seconds_per_beat,
         };
         write(delta, Meta{static_cast<std::uint8_t>(MetaType::TimeSignature), ByteSpan{payload}});
     }
 
-    void write_key_signature(std::uint64_t delta, const KeySignatureData& ks) {
+    void write_key_signature(std::uint64_t delta, const KeySignatureData& key_signature) {
         const std::array<std::uint8_t, 2> payload{
-            static_cast<std::uint8_t>(ks.fifths),
-            static_cast<std::uint8_t>(ks.minor ? 1u : 0u),
+            static_cast<std::uint8_t>(key_signature.fifths),
+            static_cast<std::uint8_t>(key_signature.minor ? 1u : 0u),
         };
         write(delta, Meta{static_cast<std::uint8_t>(MetaType::KeySignature), ByteSpan{payload}});
     }
@@ -1024,15 +1035,15 @@ private:
         buf_(buf), encoding_(encoding) {}
 
     void append_vlq(std::uint32_t value) {
-        std::array<std::uint8_t, 4> tmp{};
+        std::array<std::uint8_t, 4> encoded{};
         std::size_t                 count = 0;
-        tmp[count++]                      = static_cast<std::uint8_t>(value & 0x7Fu);
+        encoded[count++]                  = static_cast<std::uint8_t>(value & 0x7Fu);
         value >>= 7;
         while (value != 0u) {
-            tmp[count++] = static_cast<std::uint8_t>((value & 0x7Fu) | 0x80u);
+            encoded[count++] = static_cast<std::uint8_t>((value & 0x7Fu) | 0x80u);
             value >>= 7;
         }
-        while (count > 0u) { buf_.push_back(tmp[--count]); }
+        while (count > 0u) { buf_.push_back(encoded[--count]); }
     }
 
     std::vector<std::uint8_t>& buf_;
@@ -1048,7 +1059,7 @@ public:
 
     MidiFileWriter(std::uint32_t format, std::uint32_t ticks_per_quarter) :
         MidiFileWriter(format, [ticks_per_quarter]() -> Division {
-            if (ticks_per_quarter == 0u || ticks_per_quarter > detail::kMaxTpq) {
+            if (ticks_per_quarter == 0u || ticks_per_quarter > detail::MAX_TPQ) {
                 throw std::invalid_argument("ticks_per_quarter must be in [1, 32767]");
             }
             return TpqDivision{static_cast<std::uint16_t>(ticks_per_quarter)};
@@ -1090,7 +1101,7 @@ public:
             && track_count_ >= 1u) {
             throw std::invalid_argument("SMF Format 0 allows at most 1 track");
         }
-        if (track_count_ == detail::kMaxTracks) {
+        if (track_count_ == detail::MAX_TRACKS) {
             throw std::overflow_error("SMF track count exceeds 65535");
         }
         detail::check_vlq(eot_delta, "End-of-Track delta");
@@ -1126,11 +1137,11 @@ public:
         buf_.push_back(static_cast<std::uint8_t>(MetaType::EndOfTrack));
         buf_.push_back(0x00u);
 
-        const std::size_t chunk_len = buf_.size() - payload_start;
-        if (chunk_len > std::numeric_limits<std::uint32_t>::max()) {
+        const std::size_t chunk_size = buf_.size() - payload_start;
+        if (chunk_size > std::numeric_limits<std::uint32_t>::max()) {
             throw std::overflow_error("SMF MTrk chunk length exceeds UINT32_MAX");
         }
-        write_be32_at(rollback_size + 4u, static_cast<std::uint32_t>(chunk_len));
+        write_be32_at(rollback_size + 4u, static_cast<std::uint32_t>(chunk_size));
         ++track_count_;
         guard.committed = true;
     }
@@ -1157,8 +1168,8 @@ private:
         if (!detail::is_valid_format(format)) {
             throw std::invalid_argument("SMF format must be 0, 1, or 2");
         }
-        const std::uint16_t div_raw = detail::encode_division(division, encoding);
-        format_                     = static_cast<std::uint16_t>(format);
+        const std::uint16_t raw_division = detail::encode_division(division, encoding);
+        format_                          = static_cast<std::uint16_t>(format);
 
         buf_.reserve(14);
         buf_.push_back('M');
@@ -1168,7 +1179,7 @@ private:
         append_be32(6u);
         append_be16(format_);
         append_be16(0u);   // backfilled on finish() / write_file()
-        append_be16(div_raw);
+        append_be16(raw_division);
     }
 
     void write_be16_at(std::size_t offset, std::uint16_t value) noexcept {
@@ -1281,11 +1292,11 @@ public:
     void push(std::uint64_t tick, SysEx msg) { push(Event{tick, msg}); }
 
     /// Appends an Event; self-alias safe even when ev borrows from this track's bytes_ arena.
-    void push(const Event& ev) {
+    void push(const Event& event) {
         // Grow records first so a failed insertion leaves borrowed payloads valid.
         records_.emplace_back();
         try {
-            records_.back() = make_record(ev);
+            records_.back() = make_record(event);
         } catch (...) {
             records_.pop_back();
             throw;
@@ -1293,9 +1304,9 @@ public:
     }
 
     /// Replaces event i in place; self-alias safe even when ev borrows from this track's arena.
-    void replace(std::size_t i, const Event& ev) {
+    void replace(std::size_t i, const Event& event) {
         if (i >= records_.size()) { throw std::out_of_range("MidiTrack index out of range"); }
-        records_[i] = make_record(ev);
+        records_[i] = make_record(event);
     }
 
     /// Removes record i (reclaim unused arena bytes via compact()).
@@ -1325,7 +1336,7 @@ public:
         };
         std::size_t needed = 0;
         for (Record& record : records_) {
-            if (const auto* ref = payload_ref(record.body)) { needed += ref->length; }
+            if (const auto* ref = payload_ref(record.body)) { needed += ref->size; }
         }
 
         std::vector<std::uint8_t> next_bytes;
@@ -1335,9 +1346,9 @@ public:
         for (Record& record : records_) {
             if (auto* ref = payload_ref(record.body)) {
                 const auto offset = static_cast<std::uint32_t>(next_bytes.size());
-                if (ref->length != 0) {
+                if (ref->size != 0) {
                     const auto* source = bytes_.data() + ref->offset;
-                    next_bytes.insert(next_bytes.end(), source, source + ref->length);
+                    next_bytes.insert(next_bytes.end(), source, source + ref->size);
                 }
                 ref->offset = offset;
             }
@@ -1360,7 +1371,7 @@ public:
 private:
     struct PayloadRef {
         std::uint32_t offset;
-        std::uint32_t length;
+        std::uint32_t size;
         std::uint8_t  tag;
     };
     struct MetaRef : PayloadRef {};
@@ -1405,9 +1416,9 @@ private:
                 if constexpr (std::same_as<Body, ChannelMessage>) {
                     return {record.tick, body};
                 } else {
-                    const auto data = body.length == 0 ?
+                    const auto data = body.size == 0 ?
                                           ByteSpan{} :
-                                          ByteSpan{bytes_.data() + body.offset, body.length};
+                                          ByteSpan{bytes_.data() + body.offset, body.size};
                     if constexpr (std::same_as<Body, MetaRef>) {
                         return {record.tick, Meta{body.tag, data}};
                     } else {
@@ -1421,23 +1432,25 @@ private:
 
     [[nodiscard]] std::uint32_t append_payload(ByteSpan data) {
         if (data.empty()) { return static_cast<std::uint32_t>(bytes_.size()); }
-        constexpr std::size_t kMaxArena = std::numeric_limits<std::uint32_t>::max();
-        if (data.size() > kMaxArena || bytes_.size() > kMaxArena - data.size()
+        constexpr std::size_t MAX_ARENA = std::numeric_limits<std::uint32_t>::max();
+        if (data.size() > MAX_ARENA || bytes_.size() > MAX_ARENA - data.size()
             || data.size() > bytes_.max_size() - bytes_.size()) {
             throw std::overflow_error("MidiTrack payload arena exceeds UINT32_MAX bytes");
         }
-        const std::size_t dst_offset = bytes_.size();
+        const std::size_t destination_offset = bytes_.size();
         const bool        self_aliased
             = !bytes_.empty() && !std::less<const std::uint8_t*>{}(data.data(), bytes_.data())
               && std::less<const std::uint8_t*>{}(data.data(), bytes_.data() + bytes_.size());
         if (self_aliased) {
-            const auto src_offset = static_cast<std::size_t>(data.data() - bytes_.data());
-            bytes_.resize(dst_offset + data.size());
-            std::memcpy(bytes_.data() + dst_offset, bytes_.data() + src_offset, data.size());
+            const auto source_offset = static_cast<std::size_t>(data.data() - bytes_.data());
+            bytes_.resize(destination_offset + data.size());
+            std::memcpy(
+                bytes_.data() + destination_offset, bytes_.data() + source_offset, data.size()
+            );
         } else {
             bytes_.insert(bytes_.end(), data.begin(), data.end());
         }
-        return static_cast<std::uint32_t>(dst_offset);
+        return static_cast<std::uint32_t>(destination_offset);
     }
 
     std::vector<Record>       records_;
@@ -1458,10 +1471,10 @@ struct MidiFile {
         file.division = reader.header().division;
         file.tracks.reserve(std::min<std::size_t>(reader.header().track_count, bytes.size() / 8u));
 
-        for (MidiTrackReader trk_reader : reader) {
+        for (MidiTrackReader track_reader : reader) {
             MidiTrack  track;
-            const auto eot  = trk_reader.for_each([&](const Event& ev) {
-                track.push(ev);
+            const auto eot  = track_reader.for_each([&](const Event& event) {
+                track.push(event);
                 return true;
             });
             track.eot_delta = eot.value_or(0u);
@@ -1497,7 +1510,7 @@ struct MidiFile {
 
 private:
     [[nodiscard]] std::vector<std::uint8_t> encode(detail::Encoding encoding) const {
-        if (tracks.size() > detail::kMaxTracks) {
+        if (tracks.size() > detail::MAX_TRACKS) {
             throw std::overflow_error("SMF track count exceeds 65535");
         }
         MidiFileWriter writer(format, division, encoding);

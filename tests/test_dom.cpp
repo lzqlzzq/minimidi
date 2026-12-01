@@ -94,12 +94,12 @@ TEST_CASE("MidiTrack editing, self-alias push/replace, sort, and compact", "[dom
     CHECK_THROWS_AS(track.replace(0, Event{}), std::out_of_range);
 
     track.reserve(4, 16);
-    constexpr std::string_view kTrackName = "LongTrackNameForReallocationStressTest_0123456789";
+    constexpr std::string_view TRACK_NAME = "LongTrackNameForReallocationStressTest_0123456789";
     track.push(
         100,
         Meta{
             0x03,
-            ByteSpan{reinterpret_cast<const std::uint8_t*>(kTrackName.data()), kTrackName.size()}
+            ByteSpan{reinterpret_cast<const std::uint8_t*>(TRACK_NAME.data()), TRACK_NAME.size()}
         }
     );
     track.push(50, ChannelMessage{0, NoteOn{60, 100}});
@@ -170,20 +170,20 @@ TEST_CASE("MidiTrack bulk Meta and SysEx pushes preserve geometric growth", "[do
     const std::array<std::uint8_t, 3> tempo_payload{0x07, 0xA1, 0x20};
     const std::array<std::uint8_t, 3> sysex_payload{0x7E, 0x7F, 0xF7};
 
-    constexpr std::size_t kCount = 10000;
+    constexpr std::size_t COUNT = 10000;
     AllocationProbe       probe;
     {
         const ScopedAllocationProbe observe(probe);
-        for (std::size_t i = 0; i < kCount; ++i) {
+        for (std::size_t i = 0; i < COUNT; ++i) {
             track.push(i * 10u, Meta{static_cast<std::uint8_t>(MetaType::SetTempo), tempo_payload});
             track.push(i * 10u + 5u, SysEx{0xF0, sysex_payload});
         }
     }
     CHECK(probe.count < 100);
-    REQUIRE(track.size() == kCount * 2u);
+    REQUIRE(track.size() == COUNT * 2u);
     CHECK(std::get<Meta>(track[0].body).tempo_mspq() == 500000u);
-    CHECK(std::get<Meta>(track[kCount * 2u - 2u].body).tempo_mspq() == 500000u);
-    CHECK(std::get<SysEx>(track[kCount * 2u - 1u].body).data.size() == 3u);
+    CHECK(std::get<Meta>(track[COUNT * 2u - 2u].body).tempo_mspq() == 500000u);
+    CHECK(std::get<SysEx>(track[COUNT * 2u - 1u].body).data.size() == 3u);
 }
 
 TEST_CASE("MidiFile checked vs raw-payload replay and unsorted tick rejection", "[dom]") {
