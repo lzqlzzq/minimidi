@@ -285,6 +285,7 @@ public:
 private:
     friend struct detail::ChannelWire;
     friend struct ChannelMessage;
+    friend class MidiTrackWriter;
 
     constexpr ChannelBody(MessageType type, std::uint8_t first, std::uint8_t second) noexcept :
         type_(type), data0_(first), data1_(second) {}
@@ -417,30 +418,6 @@ inline constexpr std::uint8_t  kMaxDataByte = 127u;
            | (static_cast<std::uint32_t>(p[2]) << 8) | static_cast<std::uint32_t>(p[3]);
 }
 
-inline void append_be16(std::vector<std::uint8_t>& out, std::uint16_t value) {
-    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFu));
-    out.push_back(static_cast<std::uint8_t>(value & 0xFFu));
-}
-
-inline void append_be32(std::vector<std::uint8_t>& out, std::uint32_t value) {
-    out.push_back(static_cast<std::uint8_t>((value >> 24) & 0xFFu));
-    out.push_back(static_cast<std::uint8_t>((value >> 16) & 0xFFu));
-    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFu));
-    out.push_back(static_cast<std::uint8_t>(value & 0xFFu));
-}
-
-inline void write_be16_at(std::uint8_t* p, std::uint16_t value) noexcept {
-    p[0] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
-    p[1] = static_cast<std::uint8_t>(value & 0xFFu);
-}
-
-inline void write_be32_at(std::uint8_t* p, std::uint32_t value) noexcept {
-    p[0] = static_cast<std::uint8_t>((value >> 24) & 0xFFu);
-    p[1] = static_cast<std::uint8_t>((value >> 16) & 0xFFu);
-    p[2] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
-    p[3] = static_cast<std::uint8_t>(value & 0xFFu);
-}
-
 [[nodiscard]] inline std::string format_hex_byte(std::uint8_t byte) {
     static constexpr char kHex[] = "0123456789abcdef";
     std::string           out(2, '0');
@@ -453,18 +430,6 @@ inline void check_vlq(std::uint64_t value, const char* label) {
     if (value >= kMaxVlq) {
         throw std::overflow_error(std::string(label) + " exceeds 28-bit SMF VLQ ceiling (< 2^28)");
     }
-}
-
-inline void append_vlq(std::vector<std::uint8_t>& out, std::uint32_t value) {
-    std::array<std::uint8_t, 4> tmp{};
-    std::size_t                 count = 0;
-    tmp[count++]                      = static_cast<std::uint8_t>(value & 0x7Fu);
-    value >>= 7;
-    while (value != 0u) {
-        tmp[count++] = static_cast<std::uint8_t>((value & 0x7Fu) | 0x80u);
-        value >>= 7;
-    }
-    while (count > 0u) { out.push_back(tmp[--count]); }
 }
 
 enum class Encoding { Checked, Raw };
@@ -533,86 +498,7 @@ struct ChannelWire {
             static_cast<std::uint8_t>(status & 0x0Fu), ChannelBody(type(status), data[0], second)
         };
     }
-
-    static void append(
-        std::vector<std::uint8_t>& out,
-        std::uint64_t              delta,
-        const ChannelMessage&      msg,
-        Encoding                   encoding
-    ) {
-        check_vlq(delta, "Event delta");
-        if (msg.channel > kMaxChannel) {
-            throw std::invalid_argument("MIDI channel must be in [0, 15]");
-        }
-        const auto& info       = MESSAGE_INFO[static_cast<std::size_t>(msg.body.type_)];
-        const bool  has_second = info.data_bytes() == 2;
-        if (encoding == Encoding::Checked) {
-            check_data_byte(msg.body.data0_, info, info.first);
-            if (has_second) { check_data_byte(msg.body.data1_, info, info.second); }
-        }
-        append_vlq(out, static_cast<std::uint32_t>(delta));
-        out.push_back(static_cast<std::uint8_t>(info.status | msg.channel));
-        out.push_back(msg.body.data0_);
-        if (has_second) { out.push_back(msg.body.data1_); }
-    }
 };
-
-inline void append_meta_message(
-    std::vector<std::uint8_t>& out, std::uint64_t delta, const Meta& msg, Encoding encoding
-) {
-    check_vlq(delta, "Event delta");
-    if (msg.type == static_cast<std::uint8_t>(MetaType::EndOfTrack)) {
-        throw std::invalid_argument(
-            "EndOfTrack (0x2F) is emitted automatically by MidiFileWriter::write_track"
-        );
-    }
-    check_vlq(msg.data.size(), "Meta payload length");
-    if (encoding == Encoding::Checked) {
-        switch (static_cast<MetaType>(msg.type)) {
-        case MetaType::SetTempo:
-            if (msg.tempo_mspq().value_or(0) == 0) {
-                throw std::invalid_argument("Invalid SetTempo Meta payload");
-            }
-            break;
-        case MetaType::TimeSignature:
-            if (const auto signature = msg.time_signature();
-                !signature || signature->numerator == 0) {
-                throw std::invalid_argument("Invalid TimeSignature Meta payload");
-            }
-            break;
-        case MetaType::KeySignature:
-            if (!msg.key_signature()) {
-                throw std::invalid_argument("Invalid KeySignature Meta payload");
-            }
-            break;
-        case MetaType::SmpteOffset:
-            if (msg.data.size() != 5) {
-                throw std::invalid_argument("Invalid SMPTE Offset Meta payload length");
-            }
-            break;
-        default: break;
-        }
-    }
-    append_vlq(out, static_cast<std::uint32_t>(delta));
-    out.push_back(0xFFu);
-    out.push_back(msg.type);
-    append_vlq(out, static_cast<std::uint32_t>(msg.data.size()));
-    out.insert(out.end(), msg.data.begin(), msg.data.end());
-}
-
-inline void append_sysex_message(
-    std::vector<std::uint8_t>& out, std::uint64_t delta, const SysEx& msg
-) {
-    check_vlq(delta, "Event delta");
-    if (msg.kind != 0xF0u && msg.kind != 0xF7u) {
-        throw std::invalid_argument("SysEx kind must be 0xF0 or 0xF7");
-    }
-    check_vlq(msg.data.size(), "SysEx payload length");
-    append_vlq(out, static_cast<std::uint32_t>(delta));
-    out.push_back(msg.kind);
-    append_vlq(out, static_cast<std::uint32_t>(msg.data.size()));
-    out.insert(out.end(), msg.data.begin(), msg.data.end());
-}
 
 // FileGuard owns the C stream. Its explicit close reports buffered write errors.
 // NOLINTBEGIN(cppcoreguidelines-owning-memory)
@@ -1046,14 +932,74 @@ public:
     MidiTrackWriter& operator=(MidiTrackWriter&&)      = delete;
 
     void write(std::uint64_t delta, ChannelMessage msg) {
-        detail::ChannelWire::append(buf_, delta, msg, encoding_);
+        detail::check_vlq(delta, "Event delta");
+        if (msg.channel > detail::kMaxChannel) {
+            throw std::invalid_argument("MIDI channel must be in [0, 15]");
+        }
+        const auto& info       = detail::MESSAGE_INFO[static_cast<std::size_t>(msg.body.type_)];
+        const bool  has_second = info.data_bytes() == 2;
+        if (encoding_ == detail::Encoding::Checked) {
+            detail::check_data_byte(msg.body.data0_, info, info.first);
+            if (has_second) { detail::check_data_byte(msg.body.data1_, info, info.second); }
+        }
+        append_vlq(static_cast<std::uint32_t>(delta));
+        buf_.push_back(static_cast<std::uint8_t>(info.status | msg.channel));
+        buf_.push_back(msg.body.data0_);
+        if (has_second) { buf_.push_back(msg.body.data1_); }
     }
 
     void write(std::uint64_t delta, Meta msg) {
-        detail::append_meta_message(buf_, delta, msg, encoding_);
+        detail::check_vlq(delta, "Event delta");
+        if (msg.type == static_cast<std::uint8_t>(MetaType::EndOfTrack)) {
+            throw std::invalid_argument(
+                "EndOfTrack (0x2F) is emitted automatically by MidiFileWriter::write_track"
+            );
+        }
+        detail::check_vlq(msg.data.size(), "Meta payload length");
+        if (encoding_ == detail::Encoding::Checked) {
+            switch (static_cast<MetaType>(msg.type)) {
+            case MetaType::SetTempo:
+                if (msg.tempo_mspq().value_or(0) == 0) {
+                    throw std::invalid_argument("Invalid SetTempo Meta payload");
+                }
+                break;
+            case MetaType::TimeSignature:
+                if (const auto signature = msg.time_signature();
+                    !signature || signature->numerator == 0) {
+                    throw std::invalid_argument("Invalid TimeSignature Meta payload");
+                }
+                break;
+            case MetaType::KeySignature:
+                if (!msg.key_signature()) {
+                    throw std::invalid_argument("Invalid KeySignature Meta payload");
+                }
+                break;
+            case MetaType::SmpteOffset:
+                if (msg.data.size() != 5) {
+                    throw std::invalid_argument("Invalid SMPTE Offset Meta payload length");
+                }
+                break;
+            default: break;
+            }
+        }
+        append_vlq(static_cast<std::uint32_t>(delta));
+        buf_.push_back(0xFFu);
+        buf_.push_back(msg.type);
+        append_vlq(static_cast<std::uint32_t>(msg.data.size()));
+        buf_.insert(buf_.end(), msg.data.begin(), msg.data.end());
     }
 
-    void write(std::uint64_t delta, SysEx msg) { detail::append_sysex_message(buf_, delta, msg); }
+    void write(std::uint64_t delta, SysEx msg) {
+        detail::check_vlq(delta, "Event delta");
+        if (msg.kind != 0xF0u && msg.kind != 0xF7u) {
+            throw std::invalid_argument("SysEx kind must be 0xF0 or 0xF7");
+        }
+        detail::check_vlq(msg.data.size(), "SysEx payload length");
+        append_vlq(static_cast<std::uint32_t>(delta));
+        buf_.push_back(msg.kind);
+        append_vlq(static_cast<std::uint32_t>(msg.data.size()));
+        buf_.insert(buf_.end(), msg.data.begin(), msg.data.end());
+    }
 
     void write(std::uint64_t delta, const EventBody& body) {
         std::visit([&](const auto& payload) { write(delta, payload); }, body);
@@ -1105,6 +1051,18 @@ private:
 
     MidiTrackWriter(std::vector<std::uint8_t>& buf, detail::Encoding encoding) noexcept :
         buf_(buf), encoding_(encoding) {}
+
+    void append_vlq(std::uint32_t value) {
+        std::array<std::uint8_t, 4> tmp{};
+        std::size_t                 count = 0;
+        tmp[count++]                      = static_cast<std::uint8_t>(value & 0x7Fu);
+        value >>= 7;
+        while (value != 0u) {
+            tmp[count++] = static_cast<std::uint8_t>((value & 0x7Fu) | 0x80u);
+            value >>= 7;
+        }
+        while (count > 0u) { buf_.push_back(tmp[--count]); }
+    }
 
     std::vector<std::uint8_t>& buf_;
     detail::Encoding           encoding_;
@@ -1185,14 +1143,14 @@ public:
         buf_.push_back('T');
         buf_.push_back('r');
         buf_.push_back('k');
-        detail::append_be32(buf_, 0u);
+        append_be32(0u);
         const std::size_t payload_start = buf_.size();
 
         MidiTrackWriter track_writer(buf_, encoding_);
         std::invoke(fn, track_writer);
 
         // Emit End-of-Track (FF 2F 00) automatically.
-        detail::append_vlq(buf_, static_cast<std::uint32_t>(eot_delta));
+        track_writer.append_vlq(static_cast<std::uint32_t>(eot_delta));
         buf_.push_back(0xFFu);
         buf_.push_back(static_cast<std::uint8_t>(MetaType::EndOfTrack));
         buf_.push_back(0x00u);
@@ -1201,9 +1159,7 @@ public:
         if (chunk_len > std::numeric_limits<std::uint32_t>::max()) {
             throw std::overflow_error("SMF MTrk chunk length exceeds UINT32_MAX");
         }
-        detail::write_be32_at(
-            buf_.data() + rollback_size + 4u, static_cast<std::uint32_t>(chunk_len)
-        );
+        write_be32_at(rollback_size + 4u, static_cast<std::uint32_t>(chunk_len));
         ++track_count_;
         guard.committed = true;
     }
@@ -1214,7 +1170,7 @@ public:
         if (writing_track_) {
             throw std::invalid_argument("Cannot finalize MidiFileWriter inside write_track");
         }
-        detail::write_be16_at(buf_.data() + 10u, track_count_);
+        write_be16_at(10u, track_count_);
         finished_ = true;
         return std::move(buf_);
     }
@@ -1238,10 +1194,34 @@ private:
         buf_.push_back('T');
         buf_.push_back('h');
         buf_.push_back('d');
-        detail::append_be32(buf_, 6u);
-        detail::append_be16(buf_, format_);
-        detail::append_be16(buf_, 0u);   // backfilled on finish() / write_file()
-        detail::append_be16(buf_, div_raw);
+        append_be32(6u);
+        append_be16(format_);
+        append_be16(0u);   // backfilled on finish() / write_file()
+        append_be16(div_raw);
+    }
+
+    void write_be16_at(std::size_t offset, std::uint16_t value) noexcept {
+        buf_[offset]      = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
+        buf_[offset + 1u] = static_cast<std::uint8_t>(value & 0xFFu);
+    }
+
+    void write_be32_at(std::size_t offset, std::uint32_t value) noexcept {
+        buf_[offset]      = static_cast<std::uint8_t>((value >> 24) & 0xFFu);
+        buf_[offset + 1u] = static_cast<std::uint8_t>((value >> 16) & 0xFFu);
+        buf_[offset + 2u] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
+        buf_[offset + 3u] = static_cast<std::uint8_t>(value & 0xFFu);
+    }
+
+    void append_be16(std::uint16_t value) {
+        const auto offset = buf_.size();
+        buf_.resize(offset + 2u);
+        write_be16_at(offset, value);
+    }
+
+    void append_be32(std::uint32_t value) {
+        const auto offset = buf_.size();
+        buf_.resize(offset + 4u);
+        write_be32_at(offset, value);
     }
 
     std::vector<std::uint8_t> buf_;
