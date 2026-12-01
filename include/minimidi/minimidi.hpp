@@ -138,20 +138,20 @@ struct KeySignatureData {
 };
 
 // clang-format off
-// name, status byte, data length, first field, second field (empty for 1-byte)
-#define MIDI_CHANNEL_MESSAGES(X)                        \
-    X(NoteOff,              0x80, 2, pitch, velocity)   \
-    X(NoteOn,               0x90, 2, pitch, velocity)   \
-    X(PolyphonicAfterTouch, 0xA0, 2, pitch, pressure)   \
-    X(ControlChange,        0xB0, 2, controller, value) \
-    X(ProgramChange,        0xC0, 1, program, )         \
-    X(ChannelAfterTouch,    0xD0, 1, pressure, )        \
-    X(PitchBend,            0xE0, 2, lsb, msb)
+// name, status byte, data length, first field, second field, second default (empty for 1-byte)
+#define MIDI_CHANNEL_MESSAGES(X)                               \
+    X(NoteOff,              0x80, 2, pitch,      velocity, 0)  \
+    X(NoteOn,               0x90, 2, pitch,      velocity, 0)  \
+    X(PolyphonicAfterTouch, 0xA0, 2, pitch,      pressure, 0)  \
+    X(ControlChange,        0xB0, 2, controller, value,    0)  \
+    X(ProgramChange,        0xC0, 1, program,    ,          )  \
+    X(ChannelAfterTouch,    0xD0, 1, pressure,   ,          )  \
+    X(PitchBend,            0xE0, 2, lsb,        msb,      64)
 // clang-format on
 
 /** Channel voice message kinds, ordered by status high nibble (0x80..0xE0). */
 enum class MessageType : std::uint8_t {
-#define MIDI_MESSAGE_ENUM(name, status, n, first, second) name,
+#define MIDI_MESSAGE_ENUM(name, status, n, first, second, second_default) name,
     MIDI_CHANNEL_MESSAGES(MIDI_MESSAGE_ENUM)
 #undef MIDI_MESSAGE_ENUM
 };
@@ -166,10 +166,10 @@ enum class MessageType : std::uint8_t {
     [[nodiscard]] std::int16_t     value() const noexcept; \
     [[nodiscard]] static PitchBend from_value(std::int32_t value);
 
-#define MIDI_DATA_FIELDS_1(first, unused) std::uint8_t first = 0;
-#define MIDI_DATA_FIELDS_2(first, second) \
-    std::uint8_t first  = 0;              \
-    std::uint8_t second = TYPE == MessageType::PitchBend ? 64 : 0;
+#define MIDI_DATA_FIELDS_1(first, second, second_default) std::uint8_t first = 0;
+#define MIDI_DATA_FIELDS_2(first, second, second_default) \
+    std::uint8_t first  = 0;                              \
+    std::uint8_t second = second_default;
 
 /**
  * Channel voice payload structs (`NoteOff`, `NoteOn`, `PolyphonicAfterTouch`, `ControlChange`,
@@ -178,11 +178,12 @@ enum class MessageType : std::uint8_t {
  * Each holds 1 or 2 raw data bytes (preserving > 127 wire bytes verbatim) and exposes
  * `static constexpr MessageType TYPE`. `PitchBend` defaults to center (`lsb = 0, msb = 64`).
  */
-#define MIDI_STRUCT(name, status, n, first, second)                                               \
-    struct name {                                                                                 \
-        static constexpr MessageType                                TYPE = MessageType::name;     \
-        MIDI_DATA_FIELDS_##n(first, second) MIDI_EXTRAS_##name bool operator==(const name&) const \
-            = default;                                                                            \
+#define MIDI_STRUCT(name, status, n, first, second, second_default)                             \
+    struct name {                                                                               \
+        static constexpr MessageType TYPE = MessageType::name;                                  \
+        MIDI_DATA_FIELDS_##n(first, second, second_default) MIDI_EXTRAS_##name bool operator==( \
+            const name&                                                                         \
+        ) const = default;                                                                      \
     };
 MIDI_CHANNEL_MESSAGES(MIDI_STRUCT)
 #undef MIDI_STRUCT
@@ -244,7 +245,8 @@ struct MessageInfo {
 };
 
 inline constexpr std::array MESSAGE_INFO{
-#define MIDI_INFO(name, status, n, first, second) MessageInfo{#name, status, #first, #second},
+#define MIDI_INFO(name, status, n, first, second, second_default) \
+    MessageInfo{#name, status, #first, #second},
     MIDI_CHANNEL_MESSAGES(MIDI_INFO)
 #undef MIDI_INFO
 };
@@ -261,10 +263,10 @@ static_assert([] {
 template<MessageType>
 struct ChannelPayloadType;
 
-#define MIDI_PAYLOAD_TYPE(name, status, n, first, second) \
-    template<>                                            \
-    struct ChannelPayloadType<MessageType::name> {        \
-        using Type = name;                                \
+#define MIDI_PAYLOAD_TYPE(name, status, n, first, second, second_default) \
+    template<>                                                            \
+    struct ChannelPayloadType<MessageType::name> {                        \
+        using Type = name;                                                \
     };
 MIDI_CHANNEL_MESSAGES(MIDI_PAYLOAD_TYPE)
 #undef MIDI_PAYLOAD_TYPE
