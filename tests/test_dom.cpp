@@ -187,7 +187,8 @@ TEST_CASE("MidiTrack bulk Meta and SysEx pushes preserve geometric growth", "[do
 }
 
 TEST_CASE("MidiFile checked vs raw-payload replay and unsorted tick rejection", "[dom]") {
-    // Build a raw SMF containing: >127 data bytes, unknown Meta (0x7F), 0xF7 SysEx, non-zero EOT.
+    // Build a raw SMF containing: >127 data bytes, SequencerSpecificMeta (0x7F) with arbitrary
+    // payload, 0xF7 SysEx, and non-zero EOT.
     std::vector<std::uint8_t> raw_smf{
         'M',
         'T',
@@ -252,7 +253,8 @@ TEST_CASE("MidiFile checked vs raw-payload replay and unsorted tick rejection", 
     // Checked to_bytes() rejects >127 channel data bytes.
     CHECK_THROWS_AS((void)parsed.to_bytes(), std::invalid_argument);
 
-    // Raw replay to_bytes_raw() preserves every event, >127 byte, unknown Meta, 0xF7, and EOT.
+    // Raw replay to_bytes_raw() preserves every event, >127 byte, unvalidated Meta payload, 0xF7,
+    // and EOT.
     const auto     replayed_bytes = parsed.to_bytes_raw();
     const MidiFile reparsed       = MidiFile::from_bytes(replayed_bytes);
     CHECK(reparsed == parsed);

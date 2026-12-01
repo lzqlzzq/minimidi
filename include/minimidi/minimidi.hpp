@@ -55,32 +55,40 @@ inline constexpr std::array FORMAT_VALUES{
 
 }   // namespace detail
 
-/// Read-only view over raw Standard MIDI File (SMF) bytes.
+/** Non-owning read-only view over raw Standard MIDI File (SMF) bytes. */
 using ByteSpan = std::span<const std::uint8_t>;
 
-/// Musical timing division in ticks per quarter note (SMF bit 15 == 0).
+/** Musical timing division in ticks per quarter note (MThd bit 15 == 0; valid range [1, 32767]). */
 struct TpqDivision {
     std::uint16_t ticks_per_quarter;
     bool          operator==(const TpqDivision&) const = default;
 };
 
-/// SMPTE timecode division (SMF bit 15 == 1): negative two's-complement FPS (-24, -25, -29, -30)
-/// and sub-frame ticks per frame.
+/**
+ * SMPTE timecode division (MThd bit 15 == 1).
+ *
+ * `frames_per_second` is negative two's-complement FPS (-24, -25, -29, or -30 in checked mode);
+ * `ticks_per_frame` is sub-frame resolution ([1, 255] in checked mode).
+ */
 struct SmpteDivision {
     std::int8_t  frames_per_second;
     std::uint8_t ticks_per_frame;
     bool         operator==(const SmpteDivision&) const = default;
 };
 
-/// SMF MThd timing division sum type.
+/** SMF MThd timing division sum type. */
 using Division = std::variant<TpqDivision, SmpteDivision>;
 
-/// Parsed Standard MIDI File MThd header.
+/**
+ * Parsed Standard MIDI File MThd header.
+ *
+ * `format` is SMF Format 0, 1, or 2; `track_count` is the declared MTrk count in MThd (which may
+ * differ from actual MTrk chunks in non-conforming files).
+ */
 struct Header {
-    std::uint16_t format
-        = static_cast<std::uint16_t>(detail::MidiFormat::MultiTrack);   ///< SMF Format 0, 1, or 2.
-    std::uint16_t track_count                     = 0;   ///< Declared MTrk count in MThd.
-    Division      division                        = TpqDivision{960};
+    std::uint16_t format      = static_cast<std::uint16_t>(detail::MidiFormat::MultiTrack);
+    std::uint16_t track_count = 0;
+    Division      division    = TpqDivision{960};
     bool          operator==(const Header&) const = default;
 };
 
@@ -104,7 +112,7 @@ struct Header {
     X(SequencerSpecificMeta, 0x7F)
 // clang-format on
 
-/// Well-known SMF Meta event type bytes (status 0xFF).
+/** Well-known SMF Meta event type bytes (status 0xFF). */
 enum class MetaType : std::uint8_t {
 #define MIDI_META_ENUM(name, wire) name = wire,
     MIDI_META_TYPES(MIDI_META_ENUM)
@@ -113,7 +121,7 @@ enum class MetaType : std::uint8_t {
 
 #undef MIDI_META_TYPES
 
-/// Decoded payload of a TimeSignature Meta event (0xFF 0x58).
+/** Decoded TimeSignature Meta (0xFF 0x58); `denominator` is note value (2^k in [1, 128]). */
 struct TimeSignatureData {
     std::uint8_t numerator                                  = 4;
     std::uint8_t denominator                                = 4;
@@ -122,10 +130,10 @@ struct TimeSignatureData {
     bool         operator==(const TimeSignatureData&) const = default;
 };
 
-/// Decoded payload of a KeySignature Meta event (0xFF 0x59).
+/** Decoded KeySignature Meta (0xFF 0x59); `fifths` in [-7, 7] (sharps > 0, flats < 0). */
 struct KeySignatureData {
-    std::int8_t fifths = 0;   ///< Sharps (>0) or flats (<0), valid range -7..7.
-    bool        minor  = false;
+    std::int8_t fifths                                    = 0;
+    bool        minor                                     = false;
     bool        operator==(const KeySignatureData&) const = default;
 };
 
@@ -141,13 +149,12 @@ struct KeySignatureData {
     X(PitchBend,            0xE0, lsb, msb)
 // clang-format on
 
+/** Channel voice message kinds, ordered by status high nibble (0x80..0xE0). */
 enum class MessageType : std::uint8_t {
 #define MIDI_MESSAGE_ENUM(name, ...) name,
     MIDI_CHANNEL_MESSAGES(MIDI_MESSAGE_ENUM)
 #undef MIDI_MESSAGE_ENUM
 };
-
-// Fixed-size channel voice payloads (1..2 bytes; preserve raw >127 data bytes verbatim).
 
 #define MIDI_EXTRAS_NoteOff
 #define MIDI_EXTRAS_NoteOn [[nodiscard]] bool is_note_off() const noexcept;
@@ -159,6 +166,13 @@ enum class MessageType : std::uint8_t {
     [[nodiscard]] std::int16_t     value() const noexcept; \
     [[nodiscard]] static PitchBend from_value(std::int32_t value);
 
+/**
+ * Channel voice payload structs (`NoteOff`, `NoteOn`, `PolyphonicAfterTouch`, `ControlChange`,
+ * `ProgramChange`, `ChannelAfterTouch`, `PitchBend`).
+ *
+ * Each holds 1 or 2 raw data bytes (preserving > 127 wire bytes verbatim) and exposes
+ * `static constexpr MessageType TYPE`. `PitchBend` defaults to center (`lsb = 0, msb = 64`).
+ */
 #define MIDI_STRUCT(name, status, first, ...)                                           \
     struct name {                                                                       \
         static constexpr MessageType TYPE  = MessageType::name;                         \
@@ -176,16 +190,29 @@ MIDI_CHANNEL_MESSAGES(MIDI_STRUCT)
 #undef MIDI_EXTRAS_ChannelAfterTouch
 #undef MIDI_EXTRAS_PitchBend
 
+/** Return true when `velocity == 0` (MIDI 1.0 NoteOn-as-NoteOff convention). */
 inline bool NoteOn::is_note_off() const noexcept { return velocity == 0; }
 
-/// Symmetric 14-bit decode to [-8192, 8191] (masks high bits so raw >127 bytes never UB).
+/** Decode 14-bit pitch bend into [-8192, 8191] (0 = center), masking high bits of lsb/msb. */
 inline std::int16_t PitchBend::value() const noexcept {
     const std::int32_t raw
         = static_cast<std::int32_t>(lsb & 0x7Fu) | (static_cast<std::int32_t>(msb & 0x7Fu) << 7);
     return static_cast<std::int16_t>(raw - 8192);
 }
 
-/// Checked wide encode from [-8192, 8191]; throws std::invalid_argument out of range.
+/**
+ * Encode a signed pitch bend amount into a 14-bit `PitchBend`.
+ *
+ * Parameters
+ * ----------
+ * value : std::int32_t
+ *     Bend amount in [-8192, 8191] (0 encodes to `lsb = 0, msb = 64`).
+ *
+ * Throws
+ * ------
+ * std::invalid_argument
+ *     If `value` is outside [-8192, 8191].
+ */
 inline PitchBend PitchBend::from_value(std::int32_t value) {
     if (value < -8192 || value > 8191) {
         throw std::invalid_argument("PitchBend value must be in [-8192, 8191]");
@@ -224,6 +251,7 @@ inline constexpr std::array MESSAGE_INFO{
 #undef MIDI_INFO
 };
 
+// Cursor::read_channel indexes MESSAGE_INFO directly via (status - 0x80) >> 4.
 static_assert([] {
     if (MESSAGE_INFO.size() != 7u) { return false; }
     for (std::size_t i = 0; i < MESSAGE_INFO.size(); ++i) {
@@ -249,12 +277,17 @@ concept ChannelPayload = std::same_as<T, typename ChannelPayloadType<T::TYPE>::T
 
 }   // namespace detail
 
-/// A tagged channel voice payload. Typed queries return copies and retain raw data bytes.
+/**
+ * Tagged 3-byte channel voice payload preserving raw data bytes verbatim.
+ *
+ * Implicitly constructible from any channel payload struct to support `ChannelMessage`
+ * aggregate initialization.
+ */
 class ChannelBody {
 public:
     constexpr ChannelBody() noexcept = default;
 
-    // Preserve typed payload conversion in ChannelMessage aggregate initialization.
+    // Implicit conversion supports aggregate init: ChannelMessage{0, NoteOn{60, 100}}.
     template<detail::ChannelPayload T>
     constexpr ChannelBody(T value) noexcept :   // NOLINT(google-explicit-constructor)
         type_(T::TYPE) {
@@ -268,6 +301,7 @@ public:
         }
     }
 
+    /** Return a copy of the payload if its active kind is `T`, or `std::nullopt` otherwise. */
     template<detail::ChannelPayload T>
     [[nodiscard]] constexpr std::optional<T> get_if() const noexcept {
         if (type_ != T::TYPE) { return std::nullopt; }
@@ -293,12 +327,16 @@ private:
     std::uint8_t data1_ = 0;
 };
 
-/// Composed 4-byte channel voice message shared by streaming readers and owning tracks.
+/**
+ * Composed 4-byte channel voice message shared by streaming readers and owning tracks.
+ *
+ * `channel` is 0-based in [0, 15] (validated on write, not on construction).
+ */
 struct ChannelMessage {
-    std::uint8_t channel = 0;   ///< Channel index 0..15.
+    std::uint8_t channel = 0;
     ChannelBody  body    = NoteOff{};
 
-    /// MIDI 1.0 note-off predicate: NoteOff, or NoteOn with velocity == 0.
+    /** Return true for `NoteOff`, or `NoteOn` with `velocity == 0` (MIDI 1.0 convention). */
     [[nodiscard]] bool is_note_off() const noexcept {
         if (body.type_ == MessageType::NoteOff) { return true; }
         const auto note_on = body.get_if<NoteOn>();
@@ -316,12 +354,17 @@ static_assert(
     "ChannelMessage must be trivially destructible"
 );
 
-/// Zero-copy Meta event view (explicit type byte + raw payload bytes without VLQ framing).
+/**
+ * Non-owning view of an SMF Meta event (status 0xFF).
+ *
+ * `data` borrows the unframed payload (excluding the VLQ length) and remains valid only while
+ * the backing SMF buffer or `MidiTrack` is alive and unmodified.
+ */
 struct Meta {
     std::uint8_t type = 0;
     ByteSpan     data = {};
 
-    /// Decodes a 3-byte SetTempo (0x51) payload to microseconds per quarter note.
+    /** Decode a 3-byte SetTempo (0x51) payload to mspq, or `std::nullopt` on mismatch. */
     [[nodiscard]] std::optional<std::uint32_t> tempo_mspq() const noexcept {
         if (type != static_cast<std::uint8_t>(MetaType::SetTempo) || data.size() != 3) {
             return std::nullopt;
@@ -330,7 +373,7 @@ struct Meta {
                | (static_cast<std::uint32_t>(data[1]) << 8) | static_cast<std::uint32_t>(data[2]);
     }
 
-    /// Decodes a 4-byte TimeSignature (0x58) payload; rejects denominator_pow > 7 (> 128).
+    /** Decode 4-byte TimeSignature (0x58), or `std::nullopt` on mismatch / denom > 128. */
     [[nodiscard]] std::optional<TimeSignatureData> time_signature() const noexcept {
         if (type != static_cast<std::uint8_t>(MetaType::TimeSignature) || data.size() != 4) {
             return std::nullopt;
@@ -344,7 +387,7 @@ struct Meta {
         };
     }
 
-    /// Decodes a 2-byte KeySignature (0x59) payload; rejects fifths outside -7..7 or minor > 1.
+    /** Decode 2-byte KeySignature (0x59), or `std::nullopt` on mismatch / invalid fields. */
     [[nodiscard]] std::optional<KeySignatureData> key_signature() const noexcept {
         if (type != static_cast<std::uint8_t>(MetaType::KeySignature) || data.size() != 2) {
             return std::nullopt;
@@ -354,7 +397,7 @@ struct Meta {
         return KeySignatureData{fifths, data[1] != 0u};
     }
 
-    /// Reinterprets raw payload bytes as a non-owning string_view (no UTF-8 validation).
+    /** View raw payload bytes as a non-owning `std::string_view` without UTF-8 validation. */
     [[nodiscard]] std::string_view text() const noexcept {
         if (data.empty()) { return {}; }
         return std::string_view(reinterpret_cast<const char*>(data.data()), data.size());
@@ -365,7 +408,12 @@ struct Meta {
     }
 };
 
-/// Zero-copy System Exclusive event view (0xF0 normal or 0xF7 escape/continuation packet).
+/**
+ * Non-owning view of an SMF System Exclusive event.
+ *
+ * `kind` is 0xF0 (normal SysEx) or 0xF7 (escape/continuation packet); `data` borrows the
+ * payload without the leading VLQ length.
+ */
 struct SysEx {
     std::uint8_t kind = 0xF0;
     ByteSpan     data = {};
@@ -375,10 +423,10 @@ struct SysEx {
     }
 };
 
-/// Mutually exclusive event body yielded by readers and tracks.
+/** Mutually exclusive event payload yielded by readers and tracks. */
 using EventBody = std::variant<ChannelMessage, Meta, SysEx>;
 
-/// Single unified MIDI event aggregate (monotonic accumulated u64 tick + EventBody).
+/** Unified MIDI event carrying an absolute `tick` and `body` payload. */
 struct Event {
     std::uint64_t tick = 0;
     EventBody     body = ChannelMessage{};
@@ -386,7 +434,7 @@ struct Event {
     [[nodiscard]] bool operator==(const Event&) const = default;
 };
 
-/// Structural SMF parse error carrying file-wide byte offset, track index, and event index.
+/** Structural SMF parse error carrying file-wide byte, track, and event indices. */
 struct ParseError : std::runtime_error {
     std::size_t byte_offset = 0;
     std::size_t track_index = 0;
@@ -438,6 +486,12 @@ inline void check_vlq(std::uint64_t value, const char* label) {
 
 enum class Encoding { Checked, Raw };
 
+/**
+ * Encode `division` to its 16-bit MThd wire word.
+ *
+ * `Encoding::Raw` still requires TPQ in [1, 32767] and negative SMPTE FPS so bit 15 encodes the
+ * variant tag unambiguously; `Encoding::Checked` also enforces standard FPS and non-zero TPF.
+ */
 [[nodiscard]] inline std::uint16_t encode_division(const Division& division, Encoding encoding) {
     if (const auto* tpq = std::get_if<TpqDivision>(&division)) {
         if (tpq->ticks_per_quarter == 0u || tpq->ticks_per_quarter > MAX_TPQ) {
@@ -526,6 +580,7 @@ struct FileGuard {
 // NOLINTEND(cppcoreguidelines-owning-memory)
 
 [[nodiscard]] inline std::vector<std::uint8_t> read_all_bytes(const std::filesystem::path& path) {
+    // POSIX fopen can succeed on a directory and only fail later on fread.
     std::error_code error;
     if (std::filesystem::is_directory(path, error) && !error) {
         throw std::filesystem::filesystem_error(
@@ -624,16 +679,46 @@ inline void write_all_bytes(const std::filesystem::path& path, ByteSpan bytes) {
 
 }   // namespace detail
 
-/// Lightweight zero-allocation MTrk chunk reader supporting O(1) track skip and streaming decode.
+/**
+ * Non-owning, zero-allocation reader for a single SMF MTrk chunk.
+ *
+ * Borrows the underlying SMF byte buffer; valid only while that buffer remains alive.
+ */
 class MidiTrackReader {
 public:
     MidiTrackReader() = default;
 
+    /** Return the raw MTrk chunk payload bytes (excluding the 8-byte chunk header). */
     [[nodiscard]] ByteSpan raw_bytes() const noexcept { return raw_bytes_; }
 
-    /// Streams Events in file order without heap allocation on success; stops immediately if fn
-    /// returns false. Returns End-of-Track delta on EOT, or std::nullopt on early stop / missing
-    /// EOT. Structural errors throw ParseError; exceptions from fn propagate unchanged.
+    /**
+     * Stream decoded events in file order without heap allocation on the success path.
+     *
+     * Running status persists across Meta and SysEx events for real-world SMF compatibility, and
+     * channel data bytes > 127 are preserved verbatim.
+     *
+     * Parameters
+     * ----------
+     * fn : Invocable(const Event&) -> convertible to bool
+     *     Callback invoked for each event before End-of-Track. Returning `false` stops iteration
+     *     immediately; Meta/SysEx payload spans borrow from `raw_bytes()`.
+     *
+     * Returns
+     * -------
+     * std::optional<std::uint32_t>
+     *     End-of-Track delta ticks when EOT (0xFF 0x2F 0x00) is reached, or `std::nullopt` on
+     *     early stop or missing EOT.
+     *
+     * Throws
+     * ------
+     * ParseError
+     *     On truncated input, over-long VLQ (> 4 bytes), missing running status, unsupported
+     *     status byte, or non-zero-length End-of-Track.
+     *
+     * Notes
+     * -----
+     * Never mutates the input buffer. Exceptions from `fn` propagate unchanged.
+     */
     template<typename Fn>
         requires(
             std::invocable<Fn&, const Event&>
@@ -680,6 +765,7 @@ private:
                     if (!payload.empty()) {
                         fail("End-of-Track Meta event must have length 0", event_start_);
                     }
+                    // Signal EOT to for_each() instead of yielding a Meta event.
                     return std::nullopt;
                 }
                 return Event{tick, Meta{type, payload}};
@@ -776,10 +862,15 @@ private:
     std::size_t file_offset_ = 0;
 };
 
-/// Pull SMF reader: O(1) header validation with zero heap allocations, directly range-iterable
-/// over MidiTrackReader slices.
+/**
+ * Non-owning pull reader for a Standard MIDI File.
+ *
+ * Validates MThd in O(1) with zero heap allocations and models a single-pass input range over
+ * `MidiTrackReader` slices. The backing byte buffer must outlive the reader and its iterators.
+ */
 class MidiFileReader {
 public:
+    /** Input iterator yielding a `MidiTrackReader` per MTrk chunk, skipping unknown chunks. */
     class Iterator {
     public:
         using difference_type = std::ptrdiff_t;
@@ -789,6 +880,7 @@ public:
 
         [[nodiscard]] MidiTrackReader operator*() const noexcept { return current_; }
 
+        /** Advance to the next MTrk chunk; throws `ParseError` on malformed chunk headers. */
         Iterator& operator++() {
             offset_ = next_offset_;
             ++track_index_;
@@ -845,7 +937,20 @@ public:
         bool            at_end_      = true;
     };
 
-    /// Validates the SMF MThd chunk in O(1) without heap allocation or scanning tracks.
+    /**
+     * Validate the SMF MThd chunk in O(1) without allocating or scanning track chunks.
+     *
+     * Parameters
+     * ----------
+     * bytes : ByteSpan
+     *     Complete SMF buffer; must outlive the returned reader and any yielded views.
+     *
+     * Throws
+     * ------
+     * ParseError
+     *     If MThd is truncated, lacks "MThd" magic, has header length < 6 or past EOF, uses an
+     *     unsupported format, declares > 1 track in Format 0, or has 0 ticks per quarter note.
+     */
     [[nodiscard]] static MidiFileReader from_bytes(ByteSpan bytes) {
         if (bytes.size() < 14u) {
             throw ParseError("SMF input shorter than 14-byte MThd header", 0, 0, 0);
@@ -890,8 +995,11 @@ public:
         return MidiFileReader(bytes, header, first_chunk);
     }
 
+    /** Return the parsed MThd header. */
     [[nodiscard]] const Header& header() const noexcept { return header_; }
-    [[nodiscard]] Iterator      begin() const { return Iterator(bytes_, first_chunk_offset_); }
+    /** Return an iterator at the first MTrk chunk (may throw `ParseError` on malformed chunks). */
+    [[nodiscard]] Iterator begin() const { return Iterator(bytes_, first_chunk_offset_); }
+    /** Return the end sentinel for track iteration. */
     [[nodiscard]] std::default_sentinel_t end() const noexcept { return std::default_sentinel; }
 
 private:
@@ -903,8 +1011,12 @@ private:
     std::size_t first_chunk_offset_ = 0;
 };
 
-/// Scoped non-copyable track writer passed into MidiFileWriter::write_track.
-/// Validates every value and wire width before appending bytes.
+/**
+ * Scoped, non-copyable, non-movable track writer passed into `MidiFileWriter::write_track`.
+ *
+ * Validates every argument before appending bytes, so a thrown exception leaves the track buffer
+ * unchanged. Always emits explicit status bytes (no running status).
+ */
 class MidiTrackWriter {
 public:
     MidiTrackWriter(const MidiTrackWriter&)            = delete;
@@ -912,6 +1024,23 @@ public:
     MidiTrackWriter(MidiTrackWriter&&)                 = delete;
     MidiTrackWriter& operator=(MidiTrackWriter&&)      = delete;
 
+    /**
+     * Append a channel voice message to the current track.
+     *
+     * Parameters
+     * ----------
+     * delta : std::uint64_t
+     *     Ticks since the previous event, in [0, 2^28 - 1].
+     * msg : ChannelMessage
+     *     Channel in [0, 15]. In checked mode, every active data byte must be <= 127.
+     *
+     * Throws
+     * ------
+     * std::overflow_error
+     *     If `delta >= 2^28`.
+     * std::invalid_argument
+     *     If `msg.channel > 15` or a checked data byte exceeds 127.
+     */
     void write(std::uint64_t delta, ChannelMessage msg) {
         detail::check_vlq(delta, "Event delta");
         if (msg.channel > detail::MAX_CHANNEL) {
@@ -929,6 +1058,17 @@ public:
         if (has_second) { buf_.push_back(msg.body.data1_); }
     }
 
+    /**
+     * Append a Meta event (0xFF); `EndOfTrack` (0x2F) is forbidden (emitted by `write_track`).
+     *
+     * Throws
+     * ------
+     * std::overflow_error
+     *     If `delta` or `msg.data.size()` >= 2^28.
+     * std::invalid_argument
+     *     If `msg.type` is `EndOfTrack`, or in checked mode if `SetTempo`, `TimeSignature`,
+     *     `KeySignature`, or `SmpteOffset` has an invalid payload.
+     */
     void write(std::uint64_t delta, Meta msg) {
         detail::check_vlq(delta, "Event delta");
         if (msg.type == static_cast<std::uint8_t>(MetaType::EndOfTrack)) {
@@ -970,6 +1110,12 @@ public:
         buf_.insert(buf_.end(), msg.data.begin(), msg.data.end());
     }
 
+    /**
+     * Append a SysEx event (`msg.kind` must be 0xF0 or 0xF7).
+     *
+     * Throws `std::overflow_error` if `delta` or `msg.data.size() >= 2^28`;
+     * `std::invalid_argument` if `msg.kind` is invalid.
+     */
     void write(std::uint64_t delta, SysEx msg) {
         detail::check_vlq(delta, "Event delta");
         if (msg.kind != 0xF0u && msg.kind != 0xF7u) {
@@ -982,10 +1128,12 @@ public:
         buf_.insert(buf_.end(), msg.data.begin(), msg.data.end());
     }
 
+    /** Dispatch `body` to the matching typed `write()` overload. */
     void write(std::uint64_t delta, const EventBody& body) {
         std::visit([&](const auto& payload) { write(delta, payload); }, body);
     }
 
+    /** Append SetTempo (0x51); `mspq` in [1, 16777215] (0 allowed only in raw mode). */
     void write_tempo(std::uint64_t delta, std::uint32_t mspq) {
         if (mspq > detail::MAX_MSPQ) {
             throw std::invalid_argument("SetTempo mspq must be <= 16777215");
@@ -998,6 +1146,7 @@ public:
         write(delta, Meta{static_cast<std::uint8_t>(MetaType::SetTempo), ByteSpan{payload}});
     }
 
+    /** Append TimeSignature (0x58); `denominator` must be a power of two in [1, 128]. */
     void write_time_signature(std::uint64_t delta, const TimeSignatureData& time_signature) {
         const std::uint8_t denominator_power
             = detail::encode_time_sig_denominator(time_signature.denominator);
@@ -1010,6 +1159,7 @@ public:
         write(delta, Meta{static_cast<std::uint8_t>(MetaType::TimeSignature), ByteSpan{payload}});
     }
 
+    /** Append KeySignature (0x59); `fifths` must be in [-7, 7] in checked mode. */
     void write_key_signature(std::uint64_t delta, const KeySignatureData& key_signature) {
         const std::array<std::uint8_t, 2> payload{
             static_cast<std::uint8_t>(key_signature.fifths),
@@ -1018,6 +1168,7 @@ public:
         write(delta, Meta{static_cast<std::uint8_t>(MetaType::KeySignature), ByteSpan{payload}});
     }
 
+    /** Append a text-payload Meta event (`type` must not be `EndOfTrack`). */
     void write_text(std::uint64_t delta, MetaType type, std::string_view text) {
         const ByteSpan payload = text.empty() ?
                                      ByteSpan{} :
@@ -1035,6 +1186,7 @@ private:
         buf_(buf), encoding_(encoding) {}
 
     void append_vlq(std::uint32_t value) {
+        // Pack 7-bit groups LSB-first, setting continuation bit 7 on all bytes before the last.
         std::array<std::uint8_t, 4> encoded{};
         std::size_t                 count = 0;
         encoded[count++]                  = static_cast<std::uint8_t>(value & 0x7Fu);
@@ -1050,13 +1202,20 @@ private:
     detail::Encoding           encoding_;
 };
 
-/// In-memory non-seeking checked SMF writer. Owns track lifecycle (auto-EOT, length backfill,
-/// atomic rollback on throw) and enforces all SMF wire limits before narrowing.
+/**
+ * In-memory, non-seeking checked SMF writer.
+ *
+ * Owns track framing (auto-EndOfTrack, length backfill, atomic rollback on throw) and enforces
+ * SMF wire limits before narrowing. Consumed by `finish()` or `write_file()`; subsequent calls
+ * on a finalized or moved-from writer throw `std::logic_error`.
+ */
 class MidiFileWriter {
 public:
+    /** Construct a checked writer (`format` in {0, 1, 2}); throws on invalid arguments. */
     MidiFileWriter(std::uint32_t format, Division division) :
         MidiFileWriter(format, division, detail::Encoding::Checked) {}
 
+    /** Construct a checked TPQ writer (`ticks_per_quarter` in [1, 32767]); throws if invalid. */
     MidiFileWriter(std::uint32_t format, std::uint32_t ticks_per_quarter) :
         MidiFileWriter(format, [ticks_per_quarter]() -> Division {
             if (ticks_per_quarter == 0u || ticks_per_quarter > detail::MAX_TPQ) {
@@ -1068,7 +1227,11 @@ public:
     MidiFileWriter(const MidiFileWriter&)            = delete;
     MidiFileWriter& operator=(const MidiFileWriter&) = delete;
 
-    /// Moves an idle writer. Moving from or into an active writer throws std::invalid_argument.
+    /**
+     * Move an idle writer, marking `other` as finalized (consumed).
+     *
+     * Throws `std::invalid_argument` if either writer is currently inside `write_track()`.
+     */
     // NOLINTBEGIN(bugprone-exception-escape)
     MidiFileWriter(MidiFileWriter&& other) { *this = std::move(other); }
 
@@ -1088,8 +1251,30 @@ public:
 
     // NOLINTEND(bugprone-exception-escape)
 
-    /// Writes one complete MTrk chunk: automatically appends EndOfTrack, backfills chunk length,
-    /// and rolls back the entire partial track if fn throws or a limit is violated.
+    /**
+     * Write one complete MTrk chunk with automatic End-of-Track and length backfill.
+     *
+     * Parameters
+     * ----------
+     * fn : Invocable(MidiTrackWriter&)
+     *     Callback emitting track events via the scoped `MidiTrackWriter`.
+     * eot_delta : std::uint64_t, default 0
+     *     Delta ticks before the automatic End-of-Track (0xFF 0x2F 0x00), in [0, 2^28 - 1].
+     *
+     * Throws
+     * ------
+     * std::logic_error
+     *     If this writer has already been finalized or moved from.
+     * std::invalid_argument
+     *     On nested `write_track()` calls or writing a second track in Format 0.
+     * std::overflow_error
+     *     If track count exceeds 65535, `eot_delta >= 2^28`, or chunk length exceeds UINT32_MAX.
+     *
+     * Notes
+     * -----
+     * Strong exception guarantee: if `fn` throws or a limit fails, all bytes appended for this
+     * track are rolled back and the writer remains usable.
+     */
     template<typename Fn>
         requires(std::invocable<Fn&, MidiTrackWriter&>)
     void write_track(Fn&& fn, std::uint64_t eot_delta = 0) {
@@ -1146,7 +1331,12 @@ public:
         guard.committed = true;
     }
 
-    /// Finalizes the SMF buffer and consumes this writer.
+    /**
+     * Backfill MThd track count, return the SMF buffer, and consume this writer.
+     *
+     * Throws `std::logic_error` if already finalized/moved-from, or `std::invalid_argument` if
+     * called from inside `write_track()`.
+     */
     [[nodiscard]] std::vector<std::uint8_t> finish() {
         if (finished_) { throw std::logic_error("MidiFileWriter has already been finalized"); }
         if (writing_track_) {
@@ -1157,7 +1347,7 @@ public:
         return std::move(buf_);
     }
 
-    /// Finalizes, writes all bytes (handling short writes), and consumes this writer.
+    /** Finalize, write all bytes to `path` (handling short writes), and consume this writer. */
     void write_file(const std::filesystem::path& path) { detail::write_all_bytes(path, finish()); }
 
 private:
@@ -1214,10 +1404,12 @@ private:
     bool                      writing_track_ = false;
 };
 
-/// Arena-backed owning MIDI track: stores 24-byte trivially copyable/destructible records plus a
-/// single contiguous bytes_ arena for variable-length Meta/SysEx payloads. Indexing and iterating
-/// yield `const Event` values whose spans borrow from bytes_ until the track is mutated or
-/// destroyed.
+/**
+ * Arena-backed owning MIDI track storing 24-byte trivial records plus one contiguous payload arena.
+ *
+ * Indexing and iterating yield `const Event` values whose Meta/SysEx spans borrow from the arena
+ * until the track is mutated or destroyed.
+ */
 class MidiTrack {
 public:
     MidiTrack()                                = default;
@@ -1230,11 +1422,15 @@ public:
         return *this;
     }
 
-    std::uint32_t eot_delta = 0;   ///< Preserved End-of-Track delta ticks.
+    /** Preserved End-of-Track delta ticks. */
+    std::uint32_t eot_delta = 0;
 
+    /** Return the number of events. */
     [[nodiscard]] std::size_t size() const noexcept { return records_.size(); }
-    [[nodiscard]] bool        empty() const noexcept { return records_.empty(); }
+    /** Return true if the track has no events. */
+    [[nodiscard]] bool empty() const noexcept { return records_.empty(); }
 
+    /** Pre-allocate records and payload bytes; throws `std::overflow_error` above `max_size()`. */
     void reserve(std::size_t event_count, std::size_t payload_bytes = 0) {
         if (event_count > records_.max_size() || payload_bytes > bytes_.max_size()) {
             throw std::overflow_error("MidiTrack reserve exceeds storage limits");
@@ -1243,15 +1439,18 @@ public:
         if (payload_bytes > 0u) { bytes_.reserve(payload_bytes); }
     }
 
+    /** Materialize event `i` (unchecked); spans borrow from this track until mutation. */
     [[nodiscard]] const Event operator[](std::size_t i) const noexcept {
         return materialize(records_[i]);
     }
 
+    /** Materialize event `i`; throws `std::out_of_range` if `i >= size()`. */
     [[nodiscard]] const Event at(std::size_t i) const {
         if (i >= records_.size()) { throw std::out_of_range("MidiTrack index out of range"); }
         return materialize(records_[i]);
     }
 
+    /** Forward iterator yielding materialized `const Event` values; invalidated by mutation. */
     class Iterator {
     public:
         using difference_type = std::ptrdiff_t;
@@ -1284,16 +1483,25 @@ public:
         std::size_t      index_ = 0;
     };
 
+    /** Return an iterator to the first event. */
     [[nodiscard]] Iterator begin() const noexcept { return Iterator(this, 0u); }
+    /** Return the past-the-end iterator. */
     [[nodiscard]] Iterator end() const noexcept { return Iterator(this, records_.size()); }
 
+    /** Append a channel voice event at `tick`. */
     void push(std::uint64_t tick, ChannelMessage msg) { records_.push_back(Record{tick, msg}); }
+    /** Append a Meta event at `tick`, copying its payload into the track arena. */
     void push(std::uint64_t tick, Meta msg) { push(Event{tick, msg}); }
+    /** Append a SysEx event at `tick`, copying its payload into the track arena. */
     void push(std::uint64_t tick, SysEx msg) { push(Event{tick, msg}); }
 
-    /// Appends an Event; self-alias safe even when ev borrows from this track's bytes_ arena.
+    /**
+     * Append `event` (self-alias safe if `event` borrows from this track's arena).
+     *
+     * Throws `std::overflow_error` if the payload arena would exceed UINT32_MAX bytes.
+     */
     void push(const Event& event) {
-        // Grow records first so a failed insertion leaves borrowed payloads valid.
+        // Grow records_ first so bad_alloc leaves bytes_ untouched; pop_back rolls back on failure.
         records_.emplace_back();
         try {
             records_.back() = make_record(event);
@@ -1303,32 +1511,37 @@ public:
         }
     }
 
-    /// Replaces event i in place; self-alias safe even when ev borrows from this track's arena.
+    /**
+     * Replace event `i` in place (self-alias safe against this track's arena).
+     *
+     * Throws `std::out_of_range` if `i >= size()`, or `std::overflow_error` on arena overflow.
+     */
     void replace(std::size_t i, const Event& event) {
         if (i >= records_.size()) { throw std::out_of_range("MidiTrack index out of range"); }
         records_[i] = make_record(event);
     }
 
-    /// Removes record i (reclaim unused arena bytes via compact()).
+    /** Remove event `i` (throws `std::out_of_range`; reclaim arena bytes via `compact()`). */
     void erase(std::size_t i) {
         if (i >= records_.size()) { throw std::out_of_range("MidiTrack index out of range"); }
         records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(i));
     }
 
-    /// Stable sort on 24-byte POD records by tick (never touches bytes_ arena).
+    /** Stable-sort events by non-decreasing `tick` without touching the payload arena. */
     void sort() {
         std::stable_sort(records_.begin(), records_.end(), [](const Record& a, const Record& b) {
             return a.tick < b.tick;
         });
     }
 
+    /** Remove all events, clear the payload arena, and reset `eot_delta` to 0. */
     void clear() noexcept {
         records_.clear();
         bytes_.clear();
         eot_delta = 0u;
     }
 
-    /// Reclaims unused bytes_ arena space left by replace() / erase().
+    /** Rebuild the payload arena to reclaim space orphaned by `replace()` or `erase()`. */
     void compact() {
         const auto payload_ref = [](auto& body) -> PayloadRef* {
             if (auto* ref = std::get_if<MetaRef>(&body)) { return ref; }
@@ -1438,7 +1651,8 @@ private:
             throw std::overflow_error("MidiTrack payload arena exceeds UINT32_MAX bytes");
         }
         const std::size_t destination_offset = bytes_.size();
-        const bool        self_aliased
+        // Use std::less for total pointer ordering to detect spans aliasing bytes_ without UB.
+        const bool self_aliased
             = !bytes_.empty() && !std::less<const std::uint8_t*>{}(data.data(), bytes_.data())
               && std::less<const std::uint8_t*>{}(data.data(), bytes_.data() + bytes_.size());
         if (self_aliased) {
@@ -1457,18 +1671,23 @@ private:
     std::vector<std::uint8_t> bytes_;
 };
 
-/// Materialized lossless Standard MIDI File document built directly over MidiFileReader and
-/// MidiFileWriter. `tracks.size()` is the sole track-count authority.
+/**
+ * Materialized Standard MIDI File document built over `MidiFileReader` and `MidiFileWriter`.
+ *
+ * `tracks.size()` is the sole track-count authority on serialization.
+ */
 struct MidiFile {
     std::uint16_t          format   = static_cast<std::uint16_t>(detail::MidiFormat::MultiTrack);
     Division               division = TpqDivision{960};
     std::vector<MidiTrack> tracks;
 
+    /** Parse SMF bytes into an owning `MidiFile`, preserving > 127 bytes and EOT deltas. */
     [[nodiscard]] static MidiFile from_bytes(ByteSpan bytes) {
         const auto reader = MidiFileReader::from_bytes(bytes);
         MidiFile   file;
         file.format   = reader.header().format;
         file.division = reader.header().division;
+        // Cap reservation by input size so a forged MThd track_count cannot cause huge allocations.
         file.tracks.reserve(std::min<std::size_t>(reader.header().track_count, bytes.size() / 8u));
 
         for (MidiTrackReader track_reader : reader) {
@@ -1483,25 +1702,36 @@ struct MidiFile {
         return file;
     }
 
+    /** Read and parse an SMF file; throws `std::filesystem::filesystem_error` or `ParseError`. */
     [[nodiscard]] static MidiFile read_file(const std::filesystem::path& path) {
         const auto bytes = detail::read_all_bytes(path);
         return from_bytes(bytes);
     }
 
-    /// Checked SMF serialization via MidiFileWriter (rejects unsorted ticks and invalid values).
+    /**
+     * Serialize to checked SMF bytes via `MidiFileWriter`.
+     *
+     * Rejects unsorted ticks, invalid header/channel/Meta values, and wire overflows.
+     */
     [[nodiscard]] std::vector<std::uint8_t> to_bytes() const {
         return encode(detail::Encoding::Checked);
     }
 
+    /** Serialize with `to_bytes()` and write to `path`; throws `filesystem_error` on I/O error. */
     void write_file(const std::filesystem::path& path) const {
         detail::write_all_bytes(path, to_bytes());
     }
 
-    /// Replays raw payloads and EOT deltas with explicit status bytes. Ticks must be sorted.
+    /**
+     * Replay raw payloads and EOT deltas with explicit status bytes (no 7-bit/Meta value checks).
+     *
+     * Still rejects unsorted ticks, invalid format/division/channel/SysEx kind, and wire overflows.
+     */
     [[nodiscard]] std::vector<std::uint8_t> to_bytes_raw() const {
         return encode(detail::Encoding::Raw);
     }
 
+    /** Write `to_bytes_raw()` output to `path`; throws `filesystem_error` on I/O error. */
     void write_file_raw(const std::filesystem::path& path) const {
         detail::write_all_bytes(path, to_bytes_raw());
     }
