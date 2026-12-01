@@ -1014,8 +1014,10 @@ private:
 /**
  * Scoped, non-copyable, non-movable track writer passed into `MidiFileWriter::write_track`.
  *
- * Validates every argument before appending bytes, so a thrown exception leaves the track buffer
- * unchanged. Always emits explicit status bytes (no running status).
+ * Validates every argument before appending bytes, so argument-validation errors
+ * (`std::invalid_argument`, `std::overflow_error`) leave the track buffer unchanged; a
+ * `std::bad_alloc` mid-write can leave partial bytes appended if caught inside the `write_track`
+ * callback. Always emits explicit status bytes (no running status).
  */
 class MidiTrackWriter {
 public:
