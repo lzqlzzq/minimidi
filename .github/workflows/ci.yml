@@ -108,16 +108,21 @@ jobs:
           cmake --build --preset asan-ubsan -j
           ctest --preset asan-ubsan --output-on-failure
 
-  header-audit:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Strict C++20 single-header compile check (GCC & Clang)
+      - name: Install clice
         run: |
-          g++ -std=c++20 -Wall -Wextra -Wpedantic -pedantic-errors -Werror -Iinclude tests/header_audit.cpp -o audit_gcc
-          ./audit_gcc
-          clang++ -std=c++20 -Wall -Wextra -Wpedantic -pedantic-errors -Werror -Iinclude tests/header_audit.cpp -o audit_clang
-          ./audit_clang
+          archive=clice-1.0.0.x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL --retry 3 "https://github.com/clice-io/clice/releases/download/v1.0.0/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "9dd181aac9c81cae76b255e953da21c9e603fc5b406447eb26c95eaf67ed969a  $RUNNER_TEMP/$archive" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/clice/bin" >> "$GITHUB_PATH"
+      - name: Configure compile commands
+        run: cmake --preset dev -DMINIMIDI_BUILD_BENCHMARKS=ON
+      - name: Formatting and naming hooks
+        run: pipx run --spec prek==0.5.11 prek run --all-files
 
   consumers:
     strategy:
@@ -146,8 +151,8 @@ jobs:
       - name: Verify add_subdirectory consumer
         shell: bash
         run: |
-          cmake -S tests/consumer/add_subdirectory -B build-sub -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-sub --config Release
+          cmake -S tests/consumer/add_subdirectory -B build-sub -DCMAKE_BUILD_TYPE=Release -DMINIMIDI_BUILD_BENCHMARKS=ON
+          cmake --build build-sub --config Release --target consumer_add_subdirectory
           if [ "${{ runner.os }}" = "Windows" ]; then
             ./build-sub/Release/consumer_add_subdirectory.exe
           else
