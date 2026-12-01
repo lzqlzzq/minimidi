@@ -1,0 +1,7 @@
+[[rules]]
+patterns = ["**/_deps/**"]
+lint = false
+format = false
+
+[[rules]]
+compile_commands = ["${env:MINIMIDI_COMPILE_COMMANDS}"]

@@ -1,0 +1,25 @@
+Checks: >
+  -*,
+  readability-identifier-naming,
+  modernize-use-nodiscard,
+  google-explicit-constructor,
+  bugprone-exception-escape,
+  bugprone-dangling-handle,
+  cppcoreguidelines-owning-memory,
+  cppcoreguidelines-avoid-non-const-global-variables
+HeaderFilterRegex: '.*/(include/minimidi|tests|bench)/.*'
+CheckOptions:
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.ConceptCase: CamelCase
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.MethodCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.PrivateMemberCase: lower_case
+  readability-identifier-naming.ConstexprVariableCase: UPPER_CASE
+  readability-identifier-naming.TemplateParameterCase: CamelCase

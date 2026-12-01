@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate Conventional Commit PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - << 'EOF'
+          import os, re, sys
+          title = os.environ["PR_TITLE"]
+          pattern = r"^(feat|fix|perf|refactor|docs|test|ci|build|style|chore|revert)(\((stream|dom|writer|wire|cmake|bench|docs|ci)\))?!?: [a-z].*[^.]$"
+          if len(title) > 72:
+              sys.exit(f"PR title exceeds 72 chars ({len(title)}): {title!r}")
+          if not re.match(pattern, title):
+              sys.exit(
+                  f"PR title must follow Conventional Commits (<type>(<scope>): <summary>, "
+                  f"scopes: stream|dom|writer|wire|cmake|bench|docs|ci): {title!r}"
+              )
+          print(f"PR title OK ({len(title)} chars): {title}")
+          EOF
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            os: ubuntu-latest
+            cxx: g++
+            generator: Ninja
+          - name: linux-clang
+            os: ubuntu-latest
+            cxx: clang++
+            generator: Ninja
+          - name: macos-clang
+            os: macos-latest
+            cxx: clang++
+            generator: Ninja
+          - name: windows-msvc
+            os: windows-latest
+            cxx: cl
+            generator: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            if [ "${{ runner.os }}" = "Linux" ]; then
+              sudo apt-get update && sudo apt-get install -y ninja-build
+            else
+              brew install ninja
+            fi
+          fi
+
+      - name: Configure
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cmake -S . -B build -DMINIMIDI_BUILD_TESTS=ON -DMINIMIDI_BUILD_BENCHMARKS=ON
+          else
+            cmake -S . -B build -G "${{ matrix.generator }}" -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMINIMIDI_BUILD_TESTS=ON -DMINIMIDI_BUILD_BENCHMARKS=ON
+          fi
+        shell: bash
+
+      - name: Build
+        run: cmake --build build --config RelWithDebInfo -j
+
+      - name: Test
+        run: ctest --test-dir build --build-config RelWithDebInfo --output-on-failure
+
+      - name: Smoke run benchmark
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ./build/bench/RelWithDebInfo/minimidi_bench.exe
+          else
+            ./build/bench/minimidi_bench
+          fi
+
+  sanitizers:
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure, build, and test (ASan + UBSan)
+        run: |
+          cmake --preset asan-ubsan -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build --preset asan-ubsan -j
+          ctest --preset asan-ubsan --output-on-failure
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clice
+        run: |
+          archive=clice-1.0.0.x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL --retry 3 "https://github.com/clice-io/clice/releases/download/v1.0.0/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "9dd181aac9c81cae76b255e953da21c9e603fc5b406447eb26c95eaf67ed969a  $RUNNER_TEMP/$archive" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/clice/bin" >> "$GITHUB_PATH"
+      - name: Configure compile commands
+        run: cmake --preset dev -DMINIMIDI_BUILD_BENCHMARKS=ON
+      - name: Formatting and naming hooks
+        run: pipx run --spec prek==0.5.11 prek run --all-files
+
+  consumers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install and verify find_package consumer
+        shell: bash
+        run: |
+          cmake -S . -B build-install -DCMAKE_BUILD_TYPE=Release -DMINIMIDI_INSTALL=ON
+          cmake --build build-install --config Release
+          cmake --install build-install --config Release --prefix "$PWD/install-prefix"
+
+          cmake -S tests/consumer/find_package -B build-fp -DCMAKE_PREFIX_PATH="$PWD/install-prefix" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-fp --config Release
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ./build-fp/Release/consumer_find_package.exe
+          else
+            ./build-fp/consumer_find_package
+          fi
+
+      - name: Verify add_subdirectory consumer
+        shell: bash
+        run: |
+          cmake -S tests/consumer/add_subdirectory -B build-sub -DCMAKE_BUILD_TYPE=Release -DMINIMIDI_BUILD_BENCHMARKS=ON
+          cmake --build build-sub --config Release --target consumer_add_subdirectory
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ./build-sub/Release/consumer_add_subdirectory.exe
+          else
+            ./build-sub/consumer_add_subdirectory
+          fi
